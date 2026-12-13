@@ -91,12 +91,28 @@
 
 ---
 
-### 2. 编译并刷入 X-Knob 固件
+### 2. 刷入 X-Knob 固件
 
-#### 环境要求
+#### 方式 A：下载预编译固件直刷（免环境、最简单，推荐）
+直接前往本仓库 [**Releases 页面**](https://github.com/casatift/X-knob-for-homeassistant/releases/latest) 下载预编译通用固件（不含任何个人 Wi-Fi 信息，刷完自动配网）：
+- **`x-knob-v1.1.0-factory.bin`**：首次 USB 直刷完整镜像（烧录地址 `0x0`）；
+- **`x-knob-v1.1.0-ota.bin`**：已有固件时的 Web 页面 / OTA 升级包。
+
+**USB 首次刷入方法（任选其一）：**
+1. **浏览器一键刷机（推荐）**：用 Chrome / Edge 打开 [ESPHome Web](https://web.esphome.io/) 或 [Espressif ESP Launchpad](https://espressif.github.io/esptool-js/)，USB-C 连接 X-Knob → 选择对应 COM 口 → 偏移地址填 `0x0` → 选择 `x-knob-v1.1.0-factory.bin` 刷入即可。
+2. **命令行 `esptool` 刷入**：
+   ```bash
+   esptool --chip esp32s3 --port COM4 --baud 460800 write_flash 0x0 x-knob-v1.1.0-factory.bin
+   ```
+
+---
+
+#### 方式 B：自行从源码编译刷入
+
+##### 环境要求
 - Python 3.11+ 与 **ESPHome**（推荐 `2026.x` 及以上，内置 LVGL 9.6 支持与 ESP-IDF 5.5）
 
-#### 第一步：准备字体资源
+##### 第一步：准备字体资源
 由于 Windows 系统字体受版权保护，本仓库不直接包含 `.ttf` 文件。在 Windows 上运行一键准备脚本即可自动提取微软雅黑 `msyh.ttf`、复制 `bahnschrift.ttf` 并下载开源细线图标 `lucide.ttf`：
 
 ```powershell
@@ -105,7 +121,7 @@ powershell -ExecutionPolicy Bypass -File .\firmware\prepare_fonts.ps1
 
 Linux / macOS 用户请参阅 [`firmware/assets/README.md`](firmware/assets/README.md)。
 
-#### 第二步：编译并刷入
+##### 第二步：编译并刷入
 通过 USB-C 连接 X-Knob 到电脑，运行：
 
 ```powershell
