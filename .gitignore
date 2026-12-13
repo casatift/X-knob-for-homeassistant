@@ -1,0 +1,25 @@
+# ESPHome / PlatformIO build artifacts
+.esphome/
+.pio/
+build/
+*.bin
+*.elf
+
+# Local secrets & private configs
+secrets.yaml
+*.local.yaml
+
+# Fonts (Windows system fonts are copyrighted; generate locally via firmware/prepare_fonts.ps1)
+firmware/assets/*.ttf
+firmware/assets/*.otf
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/

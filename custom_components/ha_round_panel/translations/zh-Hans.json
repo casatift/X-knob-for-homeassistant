@@ -1,0 +1,80 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "添加 1.28 寸 ESP32 圆屏控制器",
+        "description": "绑定通用 ESP32-2424S012C 固件设备。添加完成后点击「配置」，即可按房间向导式勾选需要上屏的实体（热更新无需重编译固件）。",
+        "data": {
+          "title": "圆屏备注名称",
+          "device_name": "ESPHome 设备名（例如 round-panel）",
+          "clock_sensors": "待机时钟附加传感器（最多 2 个，如温湿度）",
+          "idle_timeout_s": "无操作返回时钟时间（秒）",
+          "sleep_timeout_s": "无操作降低背光时间（秒）",
+          "brightness_pct": "唤醒时屏幕亮度（%）"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "该 ESPHome 圆屏设备已经添加过了。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "圆屏控制面板配置",
+        "description": "按房间管理上屏实体与全局显示设置，保存后 1 秒内热更新到屏幕，无需重新编译固件。",
+        "menu_options": {
+          "add_room": "添加房间",
+          "manage_rooms": "编辑 / 排序 / 删除已有房间",
+          "global_settings": "全局时钟与息屏设置"
+        }
+      },
+      "add_room": {
+        "title": "添加房间（第 1/2 步）",
+        "description": "选择一个 HA 区域，或直接输入自定义房间名（如「工作室」「全屋」）。",
+        "data": {
+          "area_id": "选择 HA 区域（可选）",
+          "name": "自定义房间名（留空则自动使用所选区域名）"
+        }
+      },
+      "add_room_entities": {
+        "title": "勾选房间控制实体（第 2/2 步）",
+        "description": "只勾选需要上屏的实体；勾选顺序即圆屏左右滑动顺序，实体名前缀会自动去掉房间名。",
+        "data": {
+          "name": "房间显示名",
+          "scenes": "1. 场景（左右滑动选择，单击直接执行）",
+          "lights": "2. 照明（灯具 / 开关）",
+          "covers": "3. 窗帘（开合 / 百分比调节）",
+          "air": "4. 空气（空调 / 新风 / 风扇）"
+        }
+      },
+      "manage_rooms": {
+        "title": "管理已有房间",
+        "data": {
+          "room_id": "选择要操作的房间",
+          "room_action": "操作"
+        }
+      },
+      "edit_room_entities": {
+        "title": "编辑房间控制实体",
+        "data": {
+          "name": "房间显示名",
+          "scenes": "1. 场景",
+          "lights": "2. 照明",
+          "covers": "3. 窗帘",
+          "air": "4. 空气（空调 / 新风 / 风扇）"
+        }
+      },
+      "global_settings": {
+        "title": "全局时钟与息屏设置",
+        "data": {
+          "device_name": "ESPHome 设备名",
+          "clock_sensors": "待机时钟附加传感器（最多 2 个）",
+          "idle_timeout_s": "无操作返回时钟时间（秒）",
+          "sleep_timeout_s": "无操作降低背光时间（秒）",
+          "brightness_pct": "唤醒时屏幕亮度（%）"
+        }
+      }
+    }
+  }
+}

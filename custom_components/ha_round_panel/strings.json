@@ -1,0 +1,80 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add HA Round Panel (1.28\" ESP32)",
+        "description": "Bind a generic ESP32-2424S012C round touchscreen firmware. After adding, click Configure to pick rooms and entities.",
+        "data": {
+          "title": "Panel Display Name",
+          "device_name": "ESPHome Device Name (e.g. round-panel)",
+          "clock_sensors": "Standby Clock Sensors (up to 2, e.g. Temp / Humidity)",
+          "idle_timeout_s": "Return to Clock Timeout (seconds)",
+          "sleep_timeout_s": "Dim Backlight Timeout (seconds)",
+          "brightness_pct": "Active Brightness (%)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This ESPHome round panel device is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Round Panel Configuration",
+        "description": "Manage rooms, entities, and display settings. Changes take effect immediately without recompiling firmware.",
+        "menu_options": {
+          "add_room": "Add Room",
+          "manage_rooms": "Edit / Reorder / Delete Rooms",
+          "global_settings": "Global Display & Clock Settings"
+        }
+      },
+      "add_room": {
+        "title": "Add Room (Step 1/2)",
+        "description": "Select a Home Assistant Area or enter a custom room name (e.g. Study, Living Room, Whole Home).",
+        "data": {
+          "area_id": "Home Assistant Area (optional)",
+          "name": "Custom Room Name (optional, overrides Area name)"
+        }
+      },
+      "add_room_entities": {
+        "title": "Select Room Entities (Step 2/2)",
+        "description": "Choose which entities appear on the round panel for this room. Order follows your selection; room prefix is stripped automatically.",
+        "data": {
+          "name": "Room Display Name",
+          "scenes": "1. Scenes & Scripts (Swipe left/right, tap to execute)",
+          "lights": "2. Lighting (Lights & Switches)",
+          "covers": "3. Covers & Curtains",
+          "air": "4. Air (Climate / Fresh Air / Fans)"
+        }
+      },
+      "manage_rooms": {
+        "title": "Manage Rooms",
+        "data": {
+          "room_id": "Select Room",
+          "room_action": "Action"
+        }
+      },
+      "edit_room_entities": {
+        "title": "Edit Room Entities",
+        "data": {
+          "name": "Room Display Name",
+          "scenes": "1. Scenes & Scripts",
+          "lights": "2. Lighting",
+          "covers": "3. Covers & Curtains",
+          "air": "4. Air (Climate / Fresh Air / Fans)"
+        }
+      },
+      "global_settings": {
+        "title": "Global Display & Clock Settings",
+        "data": {
+          "device_name": "ESPHome Device Name",
+          "clock_sensors": "Standby Clock Sensors (up to 2)",
+          "idle_timeout_s": "Return to Clock Timeout (seconds)",
+          "sleep_timeout_s": "Dim Backlight Timeout (seconds)",
+          "brightness_pct": "Active Brightness (%)"
+        }
+      }
+    }
+  }
+}

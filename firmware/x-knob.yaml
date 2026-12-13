@@ -1,0 +1,1412 @@
+substitutions:
+  device_name: "x-knob"
+  friendly_name: "X-Knob 旋钮"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  name_add_mac_suffix: false
+  includes:
+    - includes/xknob_motor.h
+    - includes/xknob_state.h
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          xknob::g_motor.init();
+          xknob_ui::g_knob.last_activity_ms = millis();
+          xknob_ui::g_knob.apply_motor_haptics();
+          xknob::g_motor.shake(2.2f, 3, 1);
+      - light.turn_on:
+          id: display_backlight
+          brightness: 85%
+      - script.execute: refresh_clock_ui
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_COMPILER_OPTIMIZATION_SIZE: y
+      CONFIG_FREERTOS_HZ: "1000"
+
+logger:
+  level: INFO
+
+wifi:
+  ap:
+    ssid: "${friendly_name}-Setup"
+    ap_timeout: 15s
+
+captive_portal:
+
+web_server:
+  port: 80
+  version: 3
+  local: true
+
+improv_serial:
+
+ota:
+  - platform: esphome
+
+time:
+  - platform: homeassistant
+    id: ha_time
+    on_time:
+      - seconds: 0
+        then:
+          - script.execute: refresh_clock_ui
+
+# ---------------- Generic Protocol (ha_round_panel) ----------------
+api:
+  on_client_connected:
+    - delay: 1s
+    - script.execute:
+        id: emit_panel_event
+        action_name: "sync_request"
+        item_id_val: ""
+        extra_val: ""
+  actions:
+    - action: set_clock_meta
+      variables:
+        line1: string
+        room_name: string
+        room_index: int
+        room_count: int
+        idle_timeout_s: int
+        sleep_timeout_s: int
+        brightness_pct: int
+      then:
+        - lambda: |-
+            auto &k = xknob_ui::g_knob;
+            k.clock_line1 = line1;
+            if (!room_name.empty()) k.room_name = room_name;
+            k.room_index = std::max<int>(0, (int)room_index);
+            k.room_count = std::max<int>(1, (int)room_count);
+            if (idle_timeout_s >= 5) k.idle_timeout_s = idle_timeout_s;
+            if (sleep_timeout_s >= 10) k.sleep_timeout_s = sleep_timeout_s;
+            if (brightness_pct >= 10 && brightness_pct <= 100) k.active_brightness_pct = brightness_pct;
+        - script.execute: refresh_clock_ui
+
+    - action: set_room_begin
+      variables:
+        room_id: string
+        room_name: string
+        room_index: int
+        room_count: int
+      then:
+        - lambda: |-
+            xknob_ui::g_knob.begin_room(room_id, room_name, room_index, room_count);
+
+    - action: set_room_item
+      variables:
+        cat: int
+        idx: int
+        item_id: string
+        name: string
+        icon: string
+        ctrl_type: int
+        is_on: bool
+        value: int
+        aux_value: int
+        mode_text: string
+      then:
+        - lambda: |-
+            xknob_ui::g_knob.set_item(
+              cat, idx, item_id, name, icon, ctrl_type, is_on, value, aux_value, mode_text
+            );
+
+    - action: set_room_commit
+      variables:
+        keep_position: bool
+      then:
+        - lambda: |-
+            auto &k = xknob_ui::g_knob;
+            k.commit_room(keep_position);
+            k.apply_motor_haptics();
+        - script.execute: refresh_active_screen
+
+    - action: update_item_state
+      variables:
+        item_id: string
+        is_on: bool
+        value: int
+        aux_value: int
+        mode_text: string
+      then:
+        - lambda: |-
+            auto &k = xknob_ui::g_knob;
+            if (k.update_item_state(item_id, is_on, value, aux_value, mode_text)) {
+              if (k.screen == xknob_ui::SCR_DETAIL) {
+                auto *it = k.current_detail_item();
+                if (it && it->item_id == item_id && !k.detail_dirty) {
+                  k.apply_motor_haptics();
+                }
+              }
+              id(refresh_active_screen).execute();
+            }
+
+    - action: notify_toast
+      variables:
+        message: string
+      then:
+        - script.execute:
+            id: show_toast
+            msg: !lambda "return message;"
+
+# ---------------- X-Knob Hardware ----------------
+spi:
+  clk_pin: GPIO12
+  mosi_pin: GPIO11
+
+output:
+  - platform: ledc
+    pin: GPIO13
+    id: backlight_pwm
+    frequency: 5000Hz
+
+light:
+  - platform: monochromatic
+    output: backlight_pwm
+    id: display_backlight
+    name: "Backlight 屏幕背光"
+    default_transition_length: 200ms
+
+  - platform: esp32_rmt_led_strip
+    id: knob_rgb
+    name: "RGB 氛围灯环"
+    channel_colors: GRB
+    pin: GPIO38
+    num_leds: 8
+    chipset: WS2812
+    default_transition_length: 150ms
+
+button:
+  - platform: restart
+    name: "Restart 重启设备"
+
+display:
+  - platform: mipi_spi
+    id: main_display
+    model: GC9A01A
+    cs_pin: GPIO10
+    dc_pin: GPIO14
+    reset_pin: GPIO9
+    invert_colors: true
+    update_interval: never
+    auto_clear_enabled: false
+
+# Push button (GPIO5, active LOW) with zero-rotation micro-pulse haptics
+binary_sensor:
+  - platform: gpio
+    id: knob_button
+    pin:
+      number: GPIO5
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    on_multi_click:
+      # 1. Long press (>= 500ms): Always BACK 1 level
+      - timing:
+          - ON for at least 500ms
+        then:
+          - lambda: |-
+              auto &k = xknob_ui::g_knob;
+              k.last_activity_ms = millis();
+              id(wake_screen).execute();
+              xknob::g_motor.shake(2.8f, 4, 1);
+
+              if (k.screen == xknob_ui::SCR_DETAIL) {
+                auto *it = k.current_detail_item();
+                if (it && it->ctrl_type == xknob_ui::CTRL_CLIMATE &&
+                    k.climate_sub == xknob_ui::CLIMATE_SUB_MODE && !k.climate_entered_off) {
+                  k.climate_sub = xknob_ui::CLIMATE_SUB_TEMP;
+                } else {
+                  k.exit_detail();
+                }
+              } else if (k.screen == xknob_ui::SCR_LIST) {
+                k.screen = xknob_ui::SCR_CAT;
+              } else if (k.screen == xknob_ui::SCR_CAT || k.screen == xknob_ui::SCR_SETTINGS) {
+                k.screen = xknob_ui::SCR_CLOCK;
+              } else {
+                // Long press on standby clock -> enter Settings menu (Hard Reboot / Sync)
+                k.settings_cursor = 0;
+                k.screen = xknob_ui::SCR_SETTINGS;
+              }
+              k.apply_motor_haptics();
+              id(refresh_active_screen).execute();
+
+      # 2. Double click: Light (Brightness <-> Kelvin) | AC (Temp <-> Fan Speed)
+      - timing:
+          - ON for at most 380ms
+          - OFF for at most 380ms
+          - ON for at most 380ms
+          - OFF for at least 40ms
+        then:
+          - lambda: |-
+              auto &k = xknob_ui::g_knob;
+              k.last_activity_ms = millis();
+              id(wake_screen).execute();
+              xknob::g_motor.shake(2.4f, 3, 2);
+
+              if (k.screen == xknob_ui::SCR_DETAIL) {
+                auto *it = k.current_detail_item();
+                if (it && it->ctrl_type == xknob_ui::CTRL_DIMMER_CT) {
+                  k.light_ct_mode = !k.light_ct_mode;
+                  k.apply_motor_haptics();
+                  id(refresh_detail_ui).execute();
+                } else if (it && it->ctrl_type == xknob_ui::CTRL_CLIMATE) {
+                  if (k.climate_sub == xknob_ui::CLIMATE_SUB_TEMP) {
+                    k.climate_sub = xknob_ui::CLIMATE_SUB_FAN;
+                  } else if (k.climate_sub == xknob_ui::CLIMATE_SUB_FAN) {
+                    k.climate_sub = xknob_ui::CLIMATE_SUB_TEMP;
+                  }
+                  k.apply_motor_haptics();
+                  id(refresh_detail_ui).execute();
+                } else {
+                  k.exit_detail();
+                  k.apply_motor_haptics();
+                  id(refresh_active_screen).execute();
+                }
+              } else if (k.screen == xknob_ui::SCR_CLOCK) {
+                k.screen = xknob_ui::SCR_CAT;
+                k.apply_motor_haptics();
+                id(refresh_active_screen).execute();
+              }
+
+      # 3. Single click: Enter / Trigger / Toggle / AC Mode Select
+      - timing:
+          - ON for at most 420ms
+          - OFF for at least 390ms
+        then:
+          - lambda: |-
+              auto &k = xknob_ui::g_knob;
+              k.last_activity_ms = millis();
+              id(wake_screen).execute();
+              xknob::g_motor.shake(2.4f, 3, 1);
+
+              if (k.screen == xknob_ui::SCR_CLOCK) {
+                k.screen = xknob_ui::SCR_CAT;
+                k.apply_motor_haptics();
+                id(refresh_active_screen).execute();
+                return;
+              }
+
+              if (k.screen == xknob_ui::SCR_SETTINGS) {
+                if (k.settings_cursor == 0) {
+                  // Hard reboot ESP32-S3!
+                  xknob::g_motor.shake(3.0f, 4, 2);
+                  delay(120);
+                  esp_restart();
+                } else {
+                  id(emit_panel_event).execute("sync_request", "", "");
+                  id(show_toast).execute("\U000F012C");
+                  k.screen = xknob_ui::SCR_CLOCK;
+                  k.apply_motor_haptics();
+                  id(refresh_active_screen).execute();
+                }
+                return;
+              }
+
+              if (k.screen == xknob_ui::SCR_CAT) {
+                if (k.current_row == 0) {
+                  k.screen = xknob_ui::SCR_LIST;
+                  k.apply_motor_haptics();
+                  id(refresh_active_screen).execute();
+                  return;
+                }
+                int cnt = k.item_counts[k.current_row - 1];
+                if (cnt <= 0) return;
+                if (cnt == 1 && k.current_row != 1) {
+                  k.enter_detail(k.current_row, 0, true);
+                  k.apply_motor_haptics();
+                  id(refresh_active_screen).execute();
+                } else {
+                  k.screen = xknob_ui::SCR_LIST;
+                  k.apply_motor_haptics();
+                  id(refresh_active_screen).execute();
+                }
+                return;
+              }
+
+              if (k.screen == xknob_ui::SCR_LIST) {
+                if (k.current_row == 0) {
+                  // Confirmed selected room -> enter its first category (Scene/Light/...)
+                  k.cat_cursor = 0;
+                  k.current_row = k.active_rows.empty() ? 0 : k.active_rows[0];
+                  k.screen = xknob_ui::SCR_CAT;
+                  k.apply_motor_haptics();
+                  id(refresh_active_screen).execute();
+                  return;
+                }
+                auto *it = k.current_list_item();
+                if (it == nullptr) return;
+                if (it->ctrl_type == xknob_ui::CTRL_SCENE) {
+                  id(emit_panel_event).execute("trigger", it->item_id, "");
+                  xknob::g_motor.shake(2.8f, 3, 2);
+                  id(show_toast).execute("\U000F012C");
+                } else {
+                  k.enter_detail(k.current_row, k.row_item_idx[k.current_row], false);
+                  k.apply_motor_haptics();
+                  id(refresh_active_screen).execute();
+                }
+                return;
+              }
+
+              if (k.screen == xknob_ui::SCR_DETAIL) {
+                auto *it = k.current_detail_item();
+                if (it == nullptr) return;
+                k.detail_dirty = true;
+
+                if (it->ctrl_type == xknob_ui::CTRL_COVER) {
+                  id(emit_panel_event).execute("cover_cmd", it->item_id, "stop");
+                } else if (it->ctrl_type == xknob_ui::CTRL_CLIMATE) {
+                  if (k.climate_sub == xknob_ui::CLIMATE_SUB_TEMP) {
+                    k.climate_entered_off = false;
+                    k.climate_mode_cursor = k.find_climate_mode_index(it->mode_text);
+                    k.climate_sub = xknob_ui::CLIMATE_SUB_MODE;
+                    k.apply_motor_haptics();
+                    id(refresh_detail_ui).execute();
+                  } else if (k.climate_sub == xknob_ui::CLIMATE_SUB_MODE) {
+                    int idx = std::clamp(k.climate_mode_cursor, 0, xknob_ui::kClimateModeCount - 1);
+                    const char *m_id = xknob_ui::kClimateModeIds[idx];
+                    const char *m_zh = xknob_ui::kClimateModeLabels[idx];
+                    it->mode_text = m_zh;
+                    it->is_on = (idx != 5);
+                    id(emit_panel_event).execute("climate_mode", it->item_id, m_id);
+                    if (!it->is_on) {
+                      k.exit_detail();
+                      k.apply_motor_haptics();
+                      id(refresh_active_screen).execute();
+                    } else {
+                      k.climate_entered_off = false;
+                      k.climate_sub = xknob_ui::CLIMATE_SUB_TEMP;
+                      k.apply_motor_haptics();
+                      id(refresh_detail_ui).execute();
+                    }
+                  } else if (k.climate_sub == xknob_ui::CLIMATE_SUB_FAN) {
+                    int fidx = std::clamp(k.climate_fan_cursor, 0, xknob_ui::kClimateFanCount - 1);
+                    id(emit_panel_event).execute("climate_fan", it->item_id, xknob_ui::kClimateFanIds[fidx]);
+                    k.pending_send_fan = false;
+                  }
+                } else {
+                  if (it->is_on) {
+                    if (it->value > 0) it->last_on_value = it->value;
+                    it->is_on = false;
+                  } else {
+                    it->is_on = true;
+                    if (it->value <= 0) {
+                      it->value = (it->last_on_value > 0) ? it->last_on_value : 80;
+                    }
+                  }
+                  k.detail_dirty = false;  // Allow HA to sync exact restored brightness after toggle
+                  id(emit_panel_event).execute("toggle", it->item_id, "");
+                  k.apply_motor_haptics();
+                  id(refresh_detail_ui).execute();
+                }
+              }
+
+# ---------------- Fast Motor Polling (20ms) + Settle-Then-Send ----------------
+interval:
+  - interval: 20ms
+    then:
+      - lambda: |-
+          auto &k = xknob_ui::g_knob;
+
+          if (k.is_sleeping && xknob::g_motor.consume_wake_motion()) {
+            k.last_activity_ms = millis();
+            id(wake_screen).execute();
+            k.screen = xknob_ui::SCR_CAT;
+            k.apply_motor_haptics();
+            id(refresh_active_screen).execute();
+            return;
+          }
+
+          int32_t pos = 0;
+          bool endstop = false;
+          if (xknob::g_motor.consume_position(pos, endstop)) {
+            uint32_t now = millis();
+            k.last_activity_ms = now;
+
+            if (k.screen == xknob_ui::SCR_CLOCK) {
+              k.screen = xknob_ui::SCR_CAT;
+              k.apply_motor_haptics();
+              id(refresh_active_screen).execute();
+              return;
+            }
+
+            if (k.screen == xknob_ui::SCR_SETTINGS) {
+              k.settings_cursor = xknob_ui::KnobState::wrap_mod(pos, xknob_ui::kSettingsCount);
+              id(refresh_nav_ui).execute();
+              return;
+            }
+
+            if (k.screen == xknob_ui::SCR_CAT) {
+              k.select_cat_index(pos);
+              id(refresh_nav_ui).execute();
+              return;
+            }
+
+            if (k.screen == xknob_ui::SCR_LIST) {
+              if (k.current_row == 0) {
+                int delta = pos - k.last_room_motor_pos;
+                k.last_room_motor_pos = pos;
+                if (delta != 0 && k.room_count > 1) {
+                  id(emit_panel_event).execute("room_step", "", std::to_string(delta > 0 ? 1 : -1));
+                }
+              } else {
+                int cnt = k.item_counts[k.current_row - 1];
+                if (cnt > 0) {
+                  k.row_item_idx[k.current_row] = xknob_ui::KnobState::wrap_mod(pos, cnt);
+                  id(refresh_nav_ui).execute();
+                }
+              }
+              return;
+            }
+
+            if (k.screen == xknob_ui::SCR_DETAIL) {
+              auto *it = k.current_detail_item();
+              if (it == nullptr) return;
+              k.detail_dirty = true;
+
+              if (it->ctrl_type == xknob_ui::CTRL_TOGGLE) {
+                bool want_on = (pos >= 1);
+                if (want_on != it->is_on) {
+                  it->is_on = want_on;
+                  id(emit_panel_event).execute("set_value", it->item_id, want_on ? "100" : "0");
+                  id(refresh_detail_ui).execute();
+                }
+              } else if (it->ctrl_type == xknob_ui::CTRL_CLIMATE) {
+                if (k.climate_sub == xknob_ui::CLIMATE_SUB_MODE) {
+                  k.climate_mode_cursor = xknob_ui::KnobState::wrap_mod(pos, xknob_ui::kClimateModeCount);
+                  id(refresh_detail_ui).execute();
+                } else if (k.climate_sub == xknob_ui::CLIMATE_SUB_FAN) {
+                  k.climate_fan_cursor = xknob_ui::KnobState::wrap_mod(pos, xknob_ui::kClimateFanCount);
+                  k.pending_val = k.climate_fan_cursor;
+                  k.pending_send_fan = true;
+                  k.pending_send_value = false;
+                  k.pending_send_aux = false;
+                  k.pending_send_deadline_ms = now + 450;
+                  id(refresh_detail_ui).execute();
+                } else {
+                  int t10 = std::clamp<int>(xknob_ui::TEMP_MIN_X10 + pos * xknob_ui::TEMP_STEP_X10,
+                                            xknob_ui::TEMP_MIN_X10, xknob_ui::TEMP_MAX_X10);
+                  it->value = t10;
+                  k.pending_val = t10;
+                  k.pending_send_value = true;
+                  k.pending_send_aux = false;
+                  k.pending_send_fan = false;
+                  k.pending_send_deadline_ms = now + 450;
+                  id(refresh_detail_ui).execute();
+                }
+              } else if (it->ctrl_type == xknob_ui::CTRL_COVER) {
+                int pct = std::clamp<int>(pos, 0, 100);
+                it->value = pct;
+                k.pending_val = pct;
+                k.pending_send_value = true;
+                k.pending_send_aux = false;
+                k.pending_send_fan = false;
+                k.pending_send_deadline_ms = now + 450;
+                id(refresh_detail_ui).execute();
+              } else if (it->ctrl_type == xknob_ui::CTRL_DIMMER_CT && k.light_ct_mode) {
+                int kelvin = std::clamp<int>(xknob_ui::CT_MIN_K + pos * xknob_ui::CT_STEP_K,
+                                             xknob_ui::CT_MIN_K, xknob_ui::CT_MAX_K);
+                it->aux_value = kelvin;
+                k.pending_val = kelvin;
+                k.pending_send_aux = true;
+                k.pending_send_value = false;
+                k.pending_send_fan = false;
+                k.pending_send_deadline_ms = now + 450;
+                id(refresh_detail_ui).execute();
+              } else {
+                int pct = std::clamp<int>(pos, 0, 100);
+                it->value = pct;
+                if (pct > 0) it->last_on_value = pct;
+                it->is_on = (pct > 0);
+                k.pending_val = pct;
+                k.pending_send_value = true;
+                k.pending_send_aux = false;
+                k.pending_send_fan = false;
+                k.pending_send_deadline_ms = now + 450;
+                id(refresh_detail_ui).execute();
+              }
+            }
+          }
+
+          uint32_t now = millis();
+          if ((k.pending_send_value || k.pending_send_aux || k.pending_send_fan) &&
+              (int32_t)(now - k.pending_send_deadline_ms) >= 0) {
+            auto *it = k.current_detail_item();
+            if (it != nullptr) {
+              if (k.pending_send_fan) {
+                int fidx = std::clamp(k.pending_val, 0, xknob_ui::kClimateFanCount - 1);
+                id(emit_panel_event).execute("climate_fan", it->item_id, xknob_ui::kClimateFanIds[fidx]);
+              } else if (k.pending_send_aux) {
+                id(emit_panel_event).execute("set_aux", it->item_id, std::to_string(k.pending_val));
+              } else {
+                id(emit_panel_event).execute("set_value", it->item_id, std::to_string(k.pending_val));
+              }
+            }
+            k.pending_send_value = false;
+            k.pending_send_aux = false;
+            k.pending_send_fan = false;
+          }
+
+  - interval: 1s
+    then:
+      - lambda: |-
+          auto &k = xknob_ui::g_knob;
+          uint32_t elapsed_s = (millis() - k.last_activity_ms) / 1000;
+          if (k.screen != xknob_ui::SCR_CLOCK && elapsed_s >= (uint32_t)k.idle_timeout_s) {
+            k.detail_dirty = false;
+            k.screen = xknob_ui::SCR_CLOCK;
+            k.apply_motor_haptics();
+            id(refresh_active_screen).execute();
+          }
+          if (!k.is_sleeping && elapsed_s >= (uint32_t)k.sleep_timeout_s) {
+            k.is_sleeping = true;
+            xknob::g_motor.set_sleeping(true);
+            auto call = id(display_backlight).turn_on();
+            call.set_brightness(k.dim_brightness_pct / 100.0f);
+            call.perform();
+            id(knob_rgb).turn_off().perform();
+          }
+
+# ---------------- Industrial DIN Fonts + MDI Icons ----------------
+font:
+  - file: "assets/bahnschrift.ttf"
+    id: font_din_62
+    size: 62
+    bpp: 4
+    glyphs: "0123456789:.-ONF"
+
+  - file: "assets/bahnschrift.ttf"
+    id: font_din_52
+    size: 52
+    bpp: 4
+    glyphs: "0123456789."
+
+  - file: "assets/bahnschrift.ttf"
+    id: font_din_20
+    size: 20
+    bpp: 4
+    glyphs: "0123456789.%°KC: "
+
+  - file: "assets/Dengb.ttf"
+    id: font_cn_22
+    size: 22
+    bpp: 2
+    glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~°℃·一二三四五六七八九十百千万零两半全单双多总共项个只路组套台件年月日时分秒周今天明昨早午晚夜晨昏实定倒计开关启停暂继续确认取消返回进入退出切换选择调整设置配添加删除编辑管理击长按短旋转拧动滑点触摸唤醒休眠息屏待机运行工作状态模式已未正在等同步连接断成功失败错误无离线常异亮度色温湿风速量位合角电率压流能耗尔文冷暖白黄红绿蓝青紫粉橙灰黑金银彩光暗柔强弱高低中大小上下左右前后内外东西南北反快慢轻重远近房间区域屋客厅餐厨主卧次儿童老人书办公室新世纪卫生洗手浴淋阳露飘窗玄户门走廊过道楼梯衣帽储藏杂物影音院健身茶琴花园庭车库地阁照灯具吸顶吊射筒带氛围落壁起镜床头橱柜阅读桌背景视沙发轨性格栅泛磁感应补装饰泡插座排面板帘布纱卷叶梦幻遮蜂巢香里拉晾架闸推器通空气央体立挂片热交扇循环霸净化制自送抽霜辅睡力静超劲然摆扫微目标当境质甲醛颗粒场情家防撤安就寝觉观看会迎宾聚派对用吃饭做烹饪专注学习闲放松喝咖啡浪漫乐沐澡漱如厕打清洁拖喂食宠节省护眼馨舒适米易来杜亚美的海菱索尼苹果华为欧普雷士飞利浦智居投幕响箱锁猫铃摄像监控传存水浸烟雾燃报警饮烘干碗冰烤蒸波炉油灶马桶盖洒鱼缸砂盆边墙部底了是不有和这国我以要他们到于可也子说产种而方法所民得经之着现都使从业本去把好它还因由其些政那社义事平形相表样与各数心你原又么比或但第向命此变条没结解问意建系军很者最代想并提直题党程展料象员革品活及特求基资级少图山统知较将见别她期根论农指几决被必战先则任据处队给即保治造规领口导志增争济阶思术极受联什权收证改己再采更教例真务每至达积示议声斗完类名才科张信话元况集土许群广石记需段研界林律叫且究越织算持众复容须际商非验深难矿委素技备列约支般史劳便团往酸历市克何构府称太准精值号族维划写候毛亲效斯查江型王养层始却育厂京识属圆包火住满县局参细引听该铁价严"
+
+  - file: "assets/Deng.ttf"
+    id: font_cn_15
+    size: 15
+    bpp: 2
+    glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~°℃·一二三四五六七八九十百千万零两半全单双多总共项个只路组套台件年月日时分秒周今天明昨早午晚夜晨昏实定倒计开关启停暂继续确认取消返回进入退出切换选择调整设置配添加删除编辑管理击长按短旋转拧动滑点触摸唤醒休眠息屏待机运行工作状态模式已未正在等同步连接断成功失败错误无离线常异亮度色温湿风速量位合角电率压流能耗尔文冷暖白黄红绿蓝青紫粉橙灰黑金银彩光暗柔强弱高低中大小上下左右前后内外东西南北反快慢轻重远近房间区域屋客厅餐厨主卧次儿童老人书办公室新世纪卫生洗手浴淋阳露飘窗玄户门走廊过道楼梯衣帽储藏杂物影音院健身茶琴花园庭车库地阁照灯具吸顶吊射筒带氛围落壁起镜床头橱柜阅读桌背景视沙发轨性格栅泛磁感应补装饰泡插座排面板帘布纱卷叶梦幻遮蜂巢香里拉晾架闸推器通空气央体立挂片热交扇循环霸净化制自送抽霜辅睡力静超劲然摆扫微目标当境质甲醛颗粒场情家防撤安就寝觉观看会迎宾聚派对用吃饭做烹饪专注学习闲放松喝咖啡浪漫乐沐澡漱如厕打清洁拖喂食宠节省护眼馨舒适米易来杜亚美的海菱索尼苹果华为欧普雷士飞利浦智居投幕响箱锁猫铃摄像监控传存水浸烟雾燃报警饮烘干碗冰烤蒸波炉油灶马桶盖洒鱼缸砂盆边墙部底了是不有和这国我以要他们到于可也子说产种而方法所民得经之着现都使从业本去把好它还因由其些政那社义事平形相表样与各数心你原又么比或但第向命此变条没结解问意建系军很者最代想并提直题党程展料象员革品活及特求基资级少图山统知较将见别她期根论农指几决被必战先则任据处队给即保治造规领口导志增争济阶思术极受联什权收证改己再采更教例真务每至达积示议声斗完类名才科张信话元况集土许群广石记需段研界林律叫且究越织算持众复容须际商非验深难矿委素技备列约支般史劳便团往酸历市克何构府称太准精值号族维划写候毛亲效斯查江型王养层始却育厂京识属圆包火住满县局参细引听该铁价严"
+
+  - file: "assets/mdi.ttf"
+    id: font_mdi_56
+    size: 56
+    bpp: 4
+    glyphs:
+      - "\U000F02DC" # home
+      - "\U000F04CE" # star (scene)
+      - "\U000F0594" # moon
+      - "\U000F0599" # sun
+      - "\U000F0381" # movie
+      - "\U000F0341" # away
+      - "\U000F0335" # lightbulb
+      - "\U000F06E8" # lightbulb-on
+      - "\U000F0425" # power
+      - "\U000F00AC" # curtain
+      - "\U000F001B" # ac
+      - "\U000F0210" # fan
+      - "\U000F0D43" # air-purifier
+      - "\U000F012C" # check
+
+# ---------------- Scripts ----------------
+script:
+  - id: wake_screen
+    mode: restart
+    then:
+      - lambda: |-
+          auto &k = xknob_ui::g_knob;
+          if (k.is_sleeping) {
+            k.is_sleeping = false;
+            xknob::g_motor.set_sleeping(false);
+            auto call = id(display_backlight).turn_on();
+            call.set_brightness(k.active_brightness_pct / 100.0f);
+            call.perform();
+          }
+
+  - id: update_rgb_ring
+    mode: restart
+    parameters:
+      hex_color: int
+      brightness_f: float
+    then:
+      - lambda: |-
+          float r = ((hex_color >> 16) & 0xFF) / 255.0f;
+          float g = ((hex_color >> 8) & 0xFF) / 255.0f;
+          float b = (hex_color & 0xFF) / 255.0f;
+          auto call = id(knob_rgb).turn_on();
+          call.set_rgb(r, g, b);
+          call.set_brightness(std::clamp(brightness_f, 0.04f, 0.48f));
+          call.perform();
+
+  - id: emit_panel_event
+    mode: queued
+    parameters:
+      action_name: string
+      item_id_val: string
+      extra_val: string
+    then:
+      - homeassistant.event:
+          event: esphome.ha_round_panel_event
+          data:
+            device: "${device_name}"
+            action: !lambda "return action_name;"
+            item_id: !lambda "return item_id_val;"
+            value: !lambda "return extra_val;"
+
+  - id: show_toast
+    mode: restart
+    parameters:
+      msg: string
+    then:
+      - lambda: |-
+          lv_obj_remove_flag(id(toast_circle), LV_OBJ_FLAG_HIDDEN);
+      - delay: 650ms
+      - lambda: |-
+          lv_obj_add_flag(id(toast_circle), LV_OBJ_FLAG_HIDDEN);
+
+  - id: refresh_active_screen
+    mode: restart
+    then:
+      - lambda: |-
+          auto &k = xknob_ui::g_knob;
+          if (k.screen == xknob_ui::SCR_CLOCK) {
+            lv_screen_load(id(page_clock)->obj);
+            id(refresh_clock_ui).execute();
+          } else if (k.screen == xknob_ui::SCR_CAT || k.screen == xknob_ui::SCR_LIST ||
+                     k.screen == xknob_ui::SCR_SETTINGS) {
+            lv_screen_load(id(page_nav)->obj);
+            id(refresh_nav_ui).execute();
+          } else {
+            lv_screen_load(id(page_detail)->obj);
+            id(refresh_detail_ui).execute();
+          }
+
+  - id: refresh_clock_ui
+    mode: restart
+    then:
+      - lambda: |-
+          auto &k = xknob_ui::g_knob;
+          auto now = id(ha_time).now();
+          if (now.is_valid()) {
+            char tbuf[16];
+            snprintf(tbuf, sizeof(tbuf), "%02d:%02d", now.hour, now.minute);
+            lv_label_set_text(id(clock_time_lbl), tbuf);
+          } else {
+            lv_label_set_text(id(clock_time_lbl), "--:--");
+          }
+          lv_label_set_text(id(clock_meta_lbl), k.clock_line1.c_str());
+
+  - id: refresh_nav_ui
+    mode: restart
+    then:
+      - lambda: |-
+          auto &k = xknob_ui::g_knob;
+          if (k.screen == xknob_ui::SCR_SETTINGS) {
+            uint32_t s_accent = (k.settings_cursor == 0) ? 0xEF4444 : 0x38BDF8;
+            id(update_rgb_ring).execute((int)s_accent, 0.24f);
+            lv_obj_set_style_bg_color(id(nav_glow_outer), lv_color_hex(s_accent), LV_PART_MAIN);
+            lv_obj_set_style_bg_color(id(nav_glow_inner), lv_color_hex(s_accent), LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(id(nav_glow_outer), 24, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(id(nav_glow_inner), 44, LV_PART_MAIN);
+            lv_label_set_text(id(nav_icon_lbl), k.settings_cursor == 0 ? "\U000F0425" : "\U000F02DC");
+            lv_obj_set_style_text_color(id(nav_icon_lbl), lv_color_hex(s_accent), LV_PART_MAIN);
+            lv_label_set_text(id(nav_title_lbl), xknob_ui::kSettingsLabels[k.settings_cursor]);
+            lv_obj_t *sdots[6] = {id(hdot_0), id(hdot_1), id(hdot_2), id(hdot_3), id(hdot_4), id(hdot_5)};
+            for (int i = 0; i < 6; i++) {
+              if (i >= xknob_ui::kSettingsCount) {
+                lv_obj_add_flag(sdots[i], LV_OBJ_FLAG_HIDDEN);
+              } else {
+                lv_obj_remove_flag(sdots[i], LV_OBJ_FLAG_HIDDEN);
+                bool act = (i == k.settings_cursor);
+                lv_obj_set_style_bg_color(sdots[i], act ? lv_color_hex(s_accent) : lv_color_hex(0x334155), LV_PART_MAIN);
+                lv_obj_set_size(sdots[i], act ? 14 : 4, 4);
+              }
+            }
+            return;
+          }
+
+          uint32_t accent = k.cat_color(k.current_row);
+          id(update_rgb_ring).execute((int)accent, 0.24f);
+
+          // Soft concentric ambient glow behind icon
+          lv_obj_set_style_bg_color(id(nav_glow_outer), lv_color_hex(accent), LV_PART_MAIN);
+          lv_obj_set_style_bg_color(id(nav_glow_inner), lv_color_hex(accent), LV_PART_MAIN);
+
+          lv_obj_t *dots[6] = {id(hdot_0), id(hdot_1), id(hdot_2), id(hdot_3), id(hdot_4), id(hdot_5)};
+          int total_dots = (k.screen == xknob_ui::SCR_CAT)
+                             ? std::min<int>(6, (int)k.active_rows.size())
+                             : (k.current_row == 0 ? std::min<int>(6, k.room_count)
+                                                   : std::min<int>(6, k.item_counts[k.current_row - 1]));
+          int active_dot = (k.screen == xknob_ui::SCR_CAT)
+                             ? k.cat_cursor
+                             : (k.current_row == 0 ? k.room_index : k.row_item_idx[k.current_row]);
+          for (int i = 0; i < 6; i++) {
+            if (i >= total_dots || total_dots <= 1) {
+              lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
+            } else {
+              lv_obj_remove_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
+              bool act = (i == (active_dot % 6));
+              lv_obj_set_style_bg_color(dots[i], act ? lv_color_hex(accent) : lv_color_hex(0x334155), LV_PART_MAIN);
+              lv_obj_set_size(dots[i], act ? 14 : 4, 4);
+            }
+          }
+
+          if (k.screen == xknob_ui::SCR_CAT) {
+            lv_label_set_text(id(nav_icon_lbl), k.icon_glyph(k.cat_icon_key(k.current_row), true));
+            lv_obj_set_style_text_color(id(nav_icon_lbl), lv_color_hex(accent), LV_PART_MAIN);
+            lv_label_set_text(id(nav_title_lbl), k.cat_name(k.current_row));
+            return;
+          }
+
+          // SCR_LIST
+          if (k.current_row == 0) {
+            lv_label_set_text(id(nav_icon_lbl), k.icon_glyph("room", true));
+            lv_obj_set_style_text_color(id(nav_icon_lbl), lv_color_hex(0xF8FAFC), LV_PART_MAIN);
+            lv_label_set_text(id(nav_title_lbl), k.room_name.c_str());
+          } else {
+            auto *it = k.current_list_item();
+            if (it == nullptr) {
+              lv_label_set_text(id(nav_title_lbl), "");
+            } else {
+              lv_label_set_text(id(nav_icon_lbl), k.icon_glyph(it->icon, it->is_on));
+              bool lit = it->is_on || it->ctrl_type == xknob_ui::CTRL_SCENE;
+              lv_obj_set_style_text_color(id(nav_icon_lbl), lv_color_hex(lit ? accent : 0x475569), LV_PART_MAIN);
+              lv_obj_set_style_bg_opa(id(nav_glow_outer), lit ? 24 : 8, LV_PART_MAIN);
+              lv_obj_set_style_bg_opa(id(nav_glow_inner), lit ? 44 : 12, LV_PART_MAIN);
+              lv_label_set_text(id(nav_title_lbl), it->name.c_str());
+            }
+          }
+
+  - id: refresh_detail_ui
+    mode: restart
+    then:
+      - lambda: |-
+          auto &k = xknob_ui::g_knob;
+          auto *it = k.current_detail_item();
+          if (it == nullptr) {
+            k.exit_detail();
+            k.apply_motor_haptics();
+            id(refresh_active_screen).execute();
+            return;
+          }
+
+          // ---------------- CURTAIN REALISTIC SPLIT VIEW (ZERO EXTRA TEXT) ----------------
+          if (it->ctrl_type == xknob_ui::CTRL_COVER) {
+            lv_obj_remove_flag(id(curtain_layer), LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(id(dial_layer), LV_OBJ_FLAG_HIDDEN);
+
+            auto now = id(ha_time).now();
+            bool is_day = (!now.is_valid()) || (now.hour >= 6 && now.hour < 18);
+            if (is_day) {
+              lv_obj_set_style_bg_color(id(curtain_sky), lv_color_hex(0x0284C7), LV_PART_MAIN);
+              lv_obj_set_style_bg_grad_color(id(curtain_sky), lv_color_hex(0x7DD3FC), LV_PART_MAIN);
+              lv_obj_remove_flag(id(sun_group), LV_OBJ_FLAG_HIDDEN);
+              lv_obj_add_flag(id(moon_group), LV_OBJ_FLAG_HIDDEN);
+              // Warm linen curtains in daylight
+              lv_obj_set_style_bg_color(id(curtain_left), lv_color_hex(0xE2E8F0), LV_PART_MAIN);
+              lv_obj_set_style_bg_color(id(curtain_right), lv_color_hex(0xE2E8F0), LV_PART_MAIN);
+            } else {
+              lv_obj_set_style_bg_color(id(curtain_sky), lv_color_hex(0x020617), LV_PART_MAIN);
+              lv_obj_set_style_bg_grad_color(id(curtain_sky), lv_color_hex(0x1E1B4B), LV_PART_MAIN);
+              lv_obj_add_flag(id(sun_group), LV_OBJ_FLAG_HIDDEN);
+              lv_obj_remove_flag(id(moon_group), LV_OBJ_FLAG_HIDDEN);
+              // Deep slate fabric curtains at night
+              lv_obj_set_style_bg_color(id(curtain_left), lv_color_hex(0x1E293B), LV_PART_MAIN);
+              lv_obj_set_style_bg_color(id(curtain_right), lv_color_hex(0x1E293B), LV_PART_MAIN);
+            }
+
+            int pct = std::clamp(it->value, 0, 100);
+            int pw = (120 * (100 - pct) + 50) / 100;  // 0% -> 120px (zero seam), 100% -> 0px
+            lv_obj_set_width(id(curtain_left), pw);
+            lv_obj_set_width(id(curtain_right), pw);
+
+            char pbuf[12];
+            snprintf(pbuf, sizeof(pbuf), "%d%%", pct);
+            lv_label_set_text(id(curtain_pct_lbl), pbuf);
+
+            id(update_rgb_ring).execute(is_day ? 0x38BDF8 : 0x6366F1, 0.08f + 0.28f * (pct / 100.0f));
+            return;
+          }
+
+          // ---------------- AMBIENT GRADIENT DIAL VIEW (ZERO CLUTTER) ----------------
+          lv_obj_add_flag(id(curtain_layer), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_remove_flag(id(dial_layer), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_add_flag(id(detail_mode_icon), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_add_flag(id(detail_mode_lbl), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_add_flag(id(fan_bars_row), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_add_flag(id(detail_indoor_lbl), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_remove_flag(id(val_row), LV_OBJ_FLAG_HIDDEN);
+
+          bool show_arc = (it->ctrl_type == xknob_ui::CTRL_FAN) ||
+                          (it->ctrl_type == xknob_ui::CTRL_CLIMATE && k.climate_sub == xknob_ui::CLIMATE_SUB_TEMP);
+          if (show_arc) {
+            lv_obj_remove_flag(id(detail_arc), LV_OBJ_FLAG_HIDDEN);
+          } else {
+            lv_obj_add_flag(id(detail_arc), LV_OBJ_FLAG_HIDDEN);
+          }
+
+          uint32_t bg_top = 0x020617;
+          uint32_t bg_bot = 0x020617;
+          uint32_t arc_hex = 0xFFFFFF;
+
+          if (it->ctrl_type == xknob_ui::CTRL_TOGGLE) {
+            bg_top = it->is_on ? 0xD97706 : 0x090D16;
+            bg_bot = it->is_on ? 0xFDE047 : 0x020617;
+            arc_hex = it->is_on ? 0xFFFFFF : 0x334155;
+            lv_arc_set_range(id(detail_arc), 0, 1);
+            lv_arc_set_value(id(detail_arc), it->is_on ? 1 : 0);
+            lv_label_set_text(id(detail_num_lbl), it->is_on ? "ON" : "OFF");
+            lv_label_set_text(id(detail_unit_lbl), "");
+            id(update_rgb_ring).execute(it->is_on ? 0xFACC15 : 0x1E293B, it->is_on ? 0.35f : 0.06f);
+          } else if (it->ctrl_type == xknob_ui::CTRL_CLIMATE) {
+            if (k.climate_sub == xknob_ui::CLIMATE_SUB_MODE) {
+              int midx = std::clamp(k.climate_mode_cursor, 0, xknob_ui::kClimateModeCount - 1);
+              const char *m_id = xknob_ui::kClimateModeIds[midx];
+              const char *m_zh = xknob_ui::kClimateModeLabels[midx];
+              bg_top = k.climate_mode_bg(m_id);
+              bg_bot = k.scale_hex(bg_top, 45);
+              arc_hex = k.climate_mode_accent(m_id);
+              lv_obj_add_flag(id(val_row), LV_OBJ_FLAG_HIDDEN);
+              lv_obj_remove_flag(id(detail_mode_icon), LV_OBJ_FLAG_HIDDEN);
+              lv_obj_remove_flag(id(detail_mode_lbl), LV_OBJ_FLAG_HIDDEN);
+              lv_arc_set_range(id(detail_arc), 0, xknob_ui::kClimateModeCount - 1);
+              lv_arc_set_value(id(detail_arc), midx);
+              lv_label_set_text(id(detail_mode_icon), midx == 5 ? "\U000F0425" : "\U000F001B");
+              lv_label_set_text(id(detail_mode_lbl), m_zh);
+              id(update_rgb_ring).execute((int)arc_hex, midx == 5 ? 0.08f : 0.30f);
+            } else if (k.climate_sub == xknob_ui::CLIMATE_SUB_FAN) {
+              int fidx = std::clamp(k.climate_fan_cursor, 0, xknob_ui::kClimateFanCount - 1);
+              bg_top = 0x0C4A6E;
+              bg_bot = 0x020617;
+              arc_hex = 0x38BDF8;
+              lv_obj_add_flag(id(val_row), LV_OBJ_FLAG_HIDDEN);
+              lv_obj_remove_flag(id(detail_mode_icon), LV_OBJ_FLAG_HIDDEN);
+              lv_obj_remove_flag(id(fan_bars_row), LV_OBJ_FLAG_HIDDEN);
+              lv_obj_remove_flag(id(detail_mode_lbl), LV_OBJ_FLAG_HIDDEN);
+              lv_arc_set_range(id(detail_arc), 0, xknob_ui::kClimateFanCount - 1);
+              lv_arc_set_value(id(detail_arc), fidx);
+              lv_label_set_text(id(detail_mode_icon), "\U000F0210");
+              lv_label_set_text(id(detail_mode_lbl), xknob_ui::kClimateFanLabels[fidx]);
+              lv_obj_t *bars[4] = {id(fbar_0), id(fbar_1), id(fbar_2), id(fbar_3)};
+              for (int b = 0; b < 4; b++) {
+                bool on = (fidx == 0) ? true : (b < fidx);
+                lv_obj_set_style_bg_color(bars[b], lv_color_hex(on ? 0x38BDF8 : 0x1E293B), LV_PART_MAIN);
+              }
+              id(update_rgb_ring).execute(0x38BDF8, 0.14f + 0.08f * fidx);
+            } else {
+              // Nest-style AC Temp Dial
+              int t10 = (it->value >= 100) ? it->value : (it->value * 10);
+              t10 = std::clamp(t10, xknob_ui::TEMP_MIN_X10, xknob_ui::TEMP_MAX_X10);
+              bg_top = k.climate_mode_bg(it->mode_text);
+              bg_bot = k.scale_hex(bg_top, 35);
+              arc_hex = k.climate_mode_accent(it->mode_text);
+              lv_arc_set_range(id(detail_arc), xknob_ui::TEMP_MIN_X10, xknob_ui::TEMP_MAX_X10);
+              lv_arc_set_value(id(detail_arc), t10);
+              char nbuf[16];
+              snprintf(nbuf, sizeof(nbuf), "%d", (t10 + 5) / 10);
+              lv_label_set_text(id(detail_num_lbl), nbuf);
+              lv_label_set_text(id(detail_unit_lbl), "°");
+              if (it->aux_value > 0) {
+                int c10 = (it->aux_value >= 100) ? it->aux_value : (it->aux_value * 10);
+                char ibuf[16];
+                snprintf(ibuf, sizeof(ibuf), "%d.%d°", c10 / 10, abs(c10 % 10));
+                lv_label_set_text(id(detail_indoor_lbl), ibuf);
+                lv_obj_remove_flag(id(detail_indoor_lbl), LV_OBJ_FLAG_HIDDEN);
+              }
+              id(update_rgb_ring).execute((int)arc_hex, 0.28f);
+            }
+          } else if (it->ctrl_type == xknob_ui::CTRL_DIMMER_CT && k.light_ct_mode) {
+            // Full-Screen Kelvin Spectrum Glow (Zero extra text!)
+            int kelvin = (it->aux_value >= xknob_ui::CT_MIN_K && it->aux_value <= xknob_ui::CT_MAX_K)
+                         ? it->aux_value : 4000;
+            uint32_t c = k.kelvin_to_hex(kelvin);
+            bg_top = k.scale_hex(c, 78);
+            bg_bot = c;
+            arc_hex = k.is_bright_bg(c) ? 0x0F172A : 0xFFFFFF;
+            lv_arc_set_range(id(detail_arc), xknob_ui::CT_MIN_K, xknob_ui::CT_MAX_K);
+            lv_arc_set_value(id(detail_arc), kelvin);
+            char nbuf[16];
+            snprintf(nbuf, sizeof(nbuf), "%d", kelvin);
+            lv_label_set_text(id(detail_num_lbl), nbuf);
+            lv_label_set_text(id(detail_unit_lbl), "K");
+            id(update_rgb_ring).execute((int)c, 0.34f);
+          } else if (it->ctrl_type == xknob_ui::CTRL_DIMMER || it->ctrl_type == xknob_ui::CTRL_DIMMER_CT) {
+            // Full-Screen Ambient Light Glow (Color Temp x Brightness!)
+            int kelvin = (it->aux_value >= xknob_ui::CT_MIN_K && it->aux_value <= xknob_ui::CT_MAX_K)
+                         ? it->aux_value : 3800;
+            int pct = it->is_on ? std::clamp(it->value, 0, 100) : 0;
+            uint32_t base_ct = k.kelvin_to_hex(kelvin);
+            bg_top = k.scale_hex(base_ct, (pct * 65) / 100);
+            bg_bot = k.scale_hex(base_ct, pct);
+            arc_hex = k.is_bright_bg(bg_bot) ? 0x0F172A : 0xFFFFFF;
+            lv_arc_set_range(id(detail_arc), 0, 100);
+            lv_arc_set_value(id(detail_arc), pct);
+            char nbuf[16];
+            snprintf(nbuf, sizeof(nbuf), "%d", pct);
+            lv_label_set_text(id(detail_num_lbl), nbuf);
+            lv_label_set_text(id(detail_unit_lbl), "%");
+            id(update_rgb_ring).execute((int)base_ct, pct > 0 ? (0.06f + 0.36f * (pct / 100.0f)) : 0.04f);
+          } else {
+            int pct = it->is_on ? std::clamp(it->value, 0, 100) : 0;
+            bg_top = k.scale_hex(0x0369A1, (pct * 65) / 100);
+            bg_bot = k.scale_hex(0x38BDF8, pct);
+            arc_hex = k.is_bright_bg(bg_bot) ? 0x0F172A : 0xFFFFFF;
+            lv_arc_set_range(id(detail_arc), 0, 100);
+            lv_arc_set_value(id(detail_arc), pct);
+            char nbuf[16];
+            snprintf(nbuf, sizeof(nbuf), "%d", pct);
+            lv_label_set_text(id(detail_num_lbl), nbuf);
+            lv_label_set_text(id(detail_unit_lbl), "%");
+            id(update_rgb_ring).execute(0x38BDF8, pct > 0 ? (0.06f + 0.30f * (pct / 100.0f)) : 0.04f);
+          }
+
+          // Vertical ambient gradient + auto high-contrast typography
+          lv_obj_set_style_bg_color(id(dial_layer), lv_color_hex(bg_top), LV_PART_MAIN);
+          lv_obj_set_style_bg_grad_color(id(dial_layer), lv_color_hex(bg_bot), LV_PART_MAIN);
+          lv_obj_set_style_arc_color(id(detail_arc), lv_color_hex(arc_hex), LV_PART_INDICATOR);
+
+          bool bright = k.is_bright_bg(bg_bot);
+          uint32_t fg_main = bright ? 0x0F172A : 0xFFFFFF;
+          uint32_t fg_sub  = bright ? 0x334155 : 0xCBD5E1;
+          uint32_t arc_bg  = bright ? 0x64748B : 0x1E293B;
+          lv_obj_set_style_arc_color(id(detail_arc), lv_color_hex(arc_bg), LV_PART_MAIN);
+          lv_obj_set_style_text_color(id(detail_num_lbl), lv_color_hex(fg_main), LV_PART_MAIN);
+          lv_obj_set_style_text_color(id(detail_unit_lbl), lv_color_hex(fg_sub), LV_PART_MAIN);
+          lv_obj_set_style_text_color(id(detail_mode_icon), lv_color_hex(fg_main), LV_PART_MAIN);
+          lv_obj_set_style_text_color(id(detail_mode_lbl), lv_color_hex(fg_main), LV_PART_MAIN);
+          lv_obj_set_style_text_color(id(detail_indoor_lbl), lv_color_hex(fg_sub), LV_PART_MAIN);
+
+# ---------------- LVGL 9.6 Industrial Minimal UI ----------------
+lvgl:
+  displays:
+    - main_display
+  rotation: 180
+  buffer_size: 25%
+  theme:
+    label:
+      text_color: 0xF8FAFC
+      text_font: font_cn_15
+
+  top_layer:
+    widgets:
+      - obj:
+          id: toast_circle
+          align: CENTER
+          width: 72
+          height: 72
+          radius: 36
+          bg_color: 0x10B981
+          bg_opa: 92%
+          border_width: 0
+          hidden: true
+          scrollbar_mode: "OFF"
+          widgets:
+            - label:
+                align: CENTER
+                text: "\U000F012C"
+                text_font: font_mdi_56
+                text_color: 0xFFFFFF
+
+  pages:
+    # ---------- Standby Clock: Watch Dial + DIN Time + Tiny Sensor ----------
+    - id: page_clock
+      bg_color: 0x000000
+      widgets:
+        - meter:
+            align: CENTER
+            width: 236
+            height: 236
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            scales:
+              - range_from: 0
+                range_to: 60
+                angle_range: 360
+                rotation: 270
+                ticks:
+                  count: 61
+                  length: 5
+                  width: 1
+                  color: 0x1E293B
+                  major:
+                    stride: 5
+                    length: 10
+                    width: 2
+                    color: 0x475569
+        - label:
+            id: clock_time_lbl
+            align: CENTER
+            y: -6
+            text: "--:--"
+            text_font: font_din_62
+            text_color: 0xFFFFFF
+        - label:
+            id: clock_meta_lbl
+            align: BOTTOM_MID
+            y: -34
+            text: ""
+            text_font: font_din_20
+            text_color: 0x38BDF8
+
+    # ---------- Navigation: Pure Black + Soft Concentric Glow + Big Icon + Name Only ----------
+    - id: page_nav
+      bg_color: 0x000000
+      widgets:
+        - meter:
+            align: CENTER
+            width: 236
+            height: 236
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            scales:
+              - range_from: 0
+                range_to: 36
+                angle_range: 360
+                rotation: 270
+                ticks:
+                  count: 37
+                  length: 4
+                  width: 1
+                  color: 0x1E293B
+                  major:
+                    stride: 3
+                    length: 8
+                    width: 2
+                    color: 0x334155
+
+        # Soft ambient glow halo behind center icon
+        - obj:
+            id: nav_glow_outer
+            align: CENTER
+            y: -16
+            width: 136
+            height: 136
+            radius: 68
+            bg_color: 0xF59E0B
+            bg_opa: 20%
+            border_width: 0
+            scrollbar_mode: "OFF"
+        - obj:
+            id: nav_glow_inner
+            align: CENTER
+            y: -16
+            width: 92
+            height: 92
+            radius: 46
+            bg_color: 0xF59E0B
+            bg_opa: 35%
+            border_width: 0
+            scrollbar_mode: "OFF"
+
+        - label:
+            id: nav_icon_lbl
+            align: CENTER
+            y: -16
+            text: "\U000F04CE"
+            text_font: font_mdi_56
+            text_color: 0xF59E0B
+
+        - label:
+            id: nav_title_lbl
+            align: CENTER
+            y: 52
+            width: 180
+            long_mode: DOT
+            text_align: CENTER
+            text: ""
+            text_font: font_cn_22
+            text_color: 0xFFFFFF
+
+        - obj:
+            align: BOTTOM_MID
+            y: -20
+            width: 110
+            height: 8
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            layout:
+              type: FLEX
+              flex_flow: ROW
+              flex_align_main: CENTER
+              flex_align_cross: CENTER
+              pad_column: 5
+            widgets:
+              - obj: { id: hdot_0, width: 14, height: 4, radius: 2, bg_color: 0xF59E0B, border_width: 0 }
+              - obj: { id: hdot_1, width: 4, height: 4, radius: 2, bg_color: 0x334155, border_width: 0 }
+              - obj: { id: hdot_2, width: 4, height: 4, radius: 2, bg_color: 0x334155, border_width: 0 }
+              - obj: { id: hdot_3, width: 4, height: 4, radius: 2, bg_color: 0x334155, border_width: 0 }
+              - obj: { id: hdot_4, width: 4, height: 4, radius: 2, bg_color: 0x334155, border_width: 0 }
+              - obj: { id: hdot_5, width: 4, height: 4, radius: 2, bg_color: 0x334155, border_width: 0 }
+
+    # ---------- Detail View: Full-Screen Ambient Gradient + Realistic Split Curtain ----------
+    - id: page_detail
+      bg_color: 0x000000
+      widgets:
+        # Layer A: Full-Screen Ambient Gradient Dial (Light / Kelvin / AC / Fan / Toggle)
+        - obj:
+            id: dial_layer
+            align: CENTER
+            width: 240
+            height: 240
+            radius: 120
+            bg_color: 0x020617
+            bg_grad_color: 0x020617
+            bg_grad_dir: VER
+            border_width: 0
+            pad_all: 0
+            scrollbar_mode: "OFF"
+            widgets:
+              - arc:
+                  id: detail_arc
+                  align: CENTER
+                  width: 226
+                  height: 226
+                  start_angle: 135
+                  end_angle: 45
+                  min_value: 0
+                  max_value: 100
+                  value: 50
+                  adjustable: false
+                  arc_width: 10
+                  arc_color: 0x1E293B
+                  arc_opa: 35%
+                  indicator:
+                    arc_width: 10
+                    arc_color: 0xFFFFFF
+                  knob:
+                    bg_opa: TRANSP
+
+              # Split large DIN number + small unit (e.g. "78" + "%", "4250" + "K", "24.5" + "°")
+              - obj:
+                  id: val_row
+                  align: CENTER
+                  y: 0
+                  width: SIZE_CONTENT
+                  height: SIZE_CONTENT
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  layout:
+                    type: FLEX
+                    flex_flow: ROW
+                    flex_align_main: CENTER
+                    flex_align_cross: END
+                    pad_column: 2
+                  widgets:
+                    - label:
+                        id: detail_num_lbl
+                        text: "50"
+                        text_font: font_din_62
+                        text_color: 0xFFFFFF
+                    - label:
+                        id: detail_unit_lbl
+                        text: "%"
+                        text_font: font_din_20
+                        text_color: 0xCBD5E1
+                        pad_bottom: 10
+
+              # AC Mode / Fan icon + minimal label
+              - label:
+                  id: detail_mode_icon
+                  align: CENTER
+                  y: -22
+                  text: "\U000F001B"
+                  text_font: font_mdi_56
+                  text_color: 0xFFFFFF
+                  hidden: true
+
+              - obj:
+                  id: fan_bars_row
+                  align: CENTER
+                  y: 26
+                  width: 72
+                  height: 24
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  hidden: true
+                  layout:
+                    type: FLEX
+                    flex_flow: ROW
+                    flex_align_main: SPACE_EVENLY
+                    flex_align_cross: END
+                  widgets:
+                    - obj: { id: fbar_0, width: 10, height: 8,  radius: 3, bg_color: 0x38BDF8, border_width: 0 }
+                    - obj: { id: fbar_1, width: 10, height: 13, radius: 3, bg_color: 0x38BDF8, border_width: 0 }
+                    - obj: { id: fbar_2, width: 10, height: 18, radius: 3, bg_color: 0x1E293B, border_width: 0 }
+                    - obj: { id: fbar_3, width: 10, height: 24, radius: 3, bg_color: 0x1E293B, border_width: 0 }
+
+              - label:
+                  id: detail_mode_lbl
+                  align: BOTTOM_MID
+                  y: -40
+                  text: "制冷"
+                  text_font: font_cn_22
+                  text_color: 0xFFFFFF
+                  hidden: true
+
+              - label:
+                  id: detail_indoor_lbl
+                  align: BOTTOM_MID
+                  y: -34
+                  text: ""
+                  text_font: font_din_20
+                  text_color: 0xCBD5E1
+                  hidden: true
+
+        # Layer B: Realistic Pleated Split-Curtain + Day Sun / Night Starry Moon
+        - obj:
+            id: curtain_layer
+            align: CENTER
+            width: 240
+            height: 240
+            radius: 120
+            bg_color: 0x000000
+            border_width: 0
+            pad_all: 0
+            hidden: true
+            scrollbar_mode: "OFF"
+            widgets:
+              # Gradient Sky Backdrop
+              - obj:
+                  id: curtain_sky
+                  align: CENTER
+                  width: 240
+                  height: 240
+                  radius: 120
+                  bg_color: 0x0284C7
+                  bg_grad_color: 0x7DD3FC
+                  bg_grad_dir: VER
+                  border_width: 0
+                  pad_all: 0
+                  scrollbar_mode: "OFF"
+                  widgets:
+                    # Daytime glowing sun with 2 soft halos
+                    - obj:
+                        id: sun_group
+                        align: CENTER
+                        y: -14
+                        width: 110
+                        height: 110
+                        bg_opa: TRANSP
+                        border_width: 0
+                        pad_all: 0
+                        scrollbar_mode: "OFF"
+                        widgets:
+                          - obj: { align: CENTER, width: 104, height: 104, radius: 52, bg_color: 0xFEF08A, bg_opa: 25%, border_width: 0 }
+                          - obj: { align: CENTER, width: 76,  height: 76,  radius: 38, bg_color: 0xFDE047, bg_opa: 45%, border_width: 0 }
+                          - obj: { align: CENTER, width: 52,  height: 52,  radius: 26, bg_color: 0xFACC15, bg_opa: 100%, border_width: 0 }
+                    # Nighttime crescent moon + stars
+                    - obj:
+                        id: moon_group
+                        align: CENTER
+                        width: 200
+                        height: 180
+                        bg_opa: TRANSP
+                        border_width: 0
+                        pad_all: 0
+                        hidden: true
+                        scrollbar_mode: "OFF"
+                        widgets:
+                          - obj: { align: CENTER, y: -14, width: 88, height: 88, radius: 44, bg_color: 0xFEF08A, bg_opa: 16%, border_width: 0 }
+                          - label: { align: CENTER, y: -14, text: "\U000F0594", text_font: font_mdi_56, text_color: 0xFEF08A }
+                          - obj: { x: 46,  y: 34, width: 4, height: 4, radius: 2, bg_color: 0xFFFFFF, bg_opa: 80%, border_width: 0 }
+                          - obj: { x: 148, y: 42, width: 3, height: 3, radius: 2, bg_color: 0xFFFFFF, bg_opa: 70%, border_width: 0 }
+                          - obj: { x: 64,  y: 120, width: 3, height: 3, radius: 2, bg_color: 0xE2E8F0, bg_opa: 65%, border_width: 0 }
+                          - obj: { x: 136, y: 112, width: 4, height: 4, radius: 2, bg_color: 0xFFFFFF, bg_opa: 75%, border_width: 0 }
+                          - obj: { x: 100, y: 22, width: 3, height: 3, radius: 2, bg_color: 0xFEF08A, bg_opa: 80%, border_width: 0 }
+
+              # Left Pleated Curtain Panel (4 shaded vertical fabric folds)
+              - obj:
+                  id: curtain_left
+                  align: LEFT_MID
+                  width: 120
+                  height: 240
+                  radius: 0
+                  bg_color: 0xE2E8F0
+                  border_width: 0
+                  pad_all: 0
+                  scrollbar_mode: "OFF"
+                  layout:
+                    type: FLEX
+                    flex_flow: ROW
+                    flex_align_main: SPACE_EVENLY
+                    flex_align_cross: CENTER
+                  widgets:
+                    - obj: { width: 18%, height: 240, radius: 0, bg_color: 0x0F172A, bg_opa: 14%, border_width: 0 }
+                    - obj: { width: 18%, height: 240, radius: 0, bg_color: 0x0F172A, bg_opa: 22%, border_width: 0 }
+                    - obj: { width: 18%, height: 240, radius: 0, bg_color: 0x0F172A, bg_opa: 16%, border_width: 0 }
+                    - obj: { width: 14%, height: 240, radius: 0, bg_color: 0x0F172A, bg_opa: 26%, border_width: 0 }
+
+              # Right Pleated Curtain Panel (4 shaded vertical fabric folds)
+              - obj:
+                  id: curtain_right
+                  align: RIGHT_MID
+                  width: 120
+                  height: 240
+                  radius: 0
+                  bg_color: 0xE2E8F0
+                  border_width: 0
+                  pad_all: 0
+                  scrollbar_mode: "OFF"
+                  layout:
+                    type: FLEX
+                    flex_flow: ROW
+                    flex_align_main: SPACE_EVENLY
+                    flex_align_cross: CENTER
+                  widgets:
+                    - obj: { width: 14%, height: 240, radius: 0, bg_color: 0x0F172A, bg_opa: 26%, border_width: 0 }
+                    - obj: { width: 18%, height: 240, radius: 0, bg_color: 0x0F172A, bg_opa: 16%, border_width: 0 }
+                    - obj: { width: 18%, height: 240, radius: 0, bg_color: 0x0F172A, bg_opa: 22%, border_width: 0 }
+                    - obj: { width: 18%, height: 240, radius: 0, bg_color: 0x0F172A, bg_opa: 14%, border_width: 0 }
+
+              # Top Curtain Rail
+              - obj:
+                  align: TOP_MID
+                  y: 12
+                  width: 240
+                  height: 6
+                  radius: 0
+                  bg_color: 0x0F172A
+                  bg_opa: 85%
+                  border_width: 0
+
+              # Tiny translucent % badge only (zero device name text)
+              - obj:
+                  align: BOTTOM_MID
+                  y: -22
+                  width: 68
+                  height: 28
+                  radius: 14
+                  bg_color: 0x020617
+                  bg_opa: 65%
+                  border_width: 0
+                  scrollbar_mode: "OFF"
+                  widgets:
+                    - label:
+                        id: curtain_pct_lbl
+                        align: CENTER
+                        text: "50%"
+                        text_font: font_din_20
+                        text_color: 0xFFFFFF
