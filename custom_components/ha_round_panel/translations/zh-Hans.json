@@ -26,6 +26,7 @@
         "menu_options": {
           "add_room": "添加房间",
           "manage_rooms": "编辑 / 排序 / 删除已有房间",
+          "rename_entities": "自定义实体显示名",
           "global_settings": "全局时钟与息屏设置"
         }
       },
@@ -45,7 +46,7 @@
           "scenes": "1. 场景（左右滑动选择，单击直接执行）",
           "lights": "2. 照明（灯具 / 开关）",
           "covers": "3. 窗帘（开合 / 百分比调节）",
-          "air": "4. 空气（空调 / 新风 / 风扇）"
+          "air": "4. 环境（空调 / 新风 / 风扇）"
         }
       },
       "manage_rooms": {
@@ -62,7 +63,15 @@
           "scenes": "1. 场景",
           "lights": "2. 照明",
           "covers": "3. 窗帘",
-          "air": "4. 空气（空调 / 新风 / 风扇）"
+          "air": "4. 环境（空调 / 新风 / 风扇）"
+        }
+      },
+      "rename_entities": {
+        "title": "自定义实体显示名",
+        "description": "仅修改旋钮屏幕上的显示短名，不影响 Home Assistant 原始实体名称。留空提交可恢复自动短名。",
+        "data": {
+          "entity_id": "选择要改名的实体",
+          "custom_name": "旋钮显示名（最多 10 字，留空恢复默认）"
         }
       },
       "global_settings": {

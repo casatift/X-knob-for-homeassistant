@@ -14,12 +14,16 @@ from .const import (
     CONF_CLOCK_SENSORS,
     CONF_DEVICE_NAME,
     CONF_IDLE_TIMEOUT,
+    CONF_NAME_OVERRIDES,
     CONF_ROOMS,
     CONF_SLEEP_TIMEOUT,
     CTRL_CLIMATE,
     CTRL_COVER,
+    CTRL_COVER_TILT,
     CTRL_DIMMER,
     CTRL_DIMMER_CT,
+    CTRL_DIMMER_CT_RGB,
+    CTRL_DIMMER_RGB,
     CTRL_FAN,
     CTRL_SCENE,
     CTRL_TOGGLE,
@@ -77,12 +81,14 @@ def classify_entity_state(
     state_str: str | None,
     attributes: dict[str, Any] | None,
     room_name: str,
+    name_overrides: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Convert a Home Assistant entity state into the compact firmware item payload."""
     attrs = attributes or {}
     domain = entity_id.split(".", 1)[0] if "." in entity_id else ""
     friendly = attrs.get("friendly_name") or entity_id
-    short_name = shorten_entity_name(str(friendly), room_name)
+    custom = (name_overrides or {}).get(entity_id, "").strip()
+    short_name = custom[:10] if custom else shorten_entity_name(str(friendly), room_name)
     st = (state_str or "off").lower()
 
     if domain in ("scene", "script"):
@@ -99,7 +105,13 @@ def classify_entity_state(
 
     if domain == "light":
         color_modes = {str(m).lower() for m in (attrs.get("supported_color_modes") or [])}
-        if "color_temp" in color_modes:
+        has_ct = "color_temp" in color_modes
+        has_rgb = bool(color_modes & {"hs", "rgb", "rgbw", "rgbww", "xy"})
+        if has_ct and has_rgb:
+            ctrl_type = CTRL_DIMMER_CT_RGB
+        elif has_rgb:
+            ctrl_type = CTRL_DIMMER_RGB
+        elif has_ct:
             ctrl_type = CTRL_DIMMER_CT
         elif color_modes - {"onoff", "unknown"}:
             ctrl_type = CTRL_DIMMER
@@ -111,13 +123,29 @@ def classify_entity_state(
         bri_pct = int(round((float(raw_bri) / 255.0) * 100)) if raw_bri is not None else (100 if is_on else 0)
         bri_pct = max(0, min(100, bri_pct))
 
-        min_k = int(round(float(attrs.get("min_color_temp_kelvin") or 2700)))
-        max_k = int(round(float(attrs.get("max_color_temp_kelvin") or 6500)))
+        min_k = max(2000, min(9000, int(round(float(attrs.get("min_color_temp_kelvin") or 2700)))))
+        max_k = max(min_k, min(9000, int(round(float(attrs.get("max_color_temp_kelvin") or 6500)))))
         cur_k = attrs.get("color_temp_kelvin")
         if cur_k is not None:
             ct_kelvin = max(min_k, min(max_k, int(round(float(cur_k)))))
         else:
-            ct_kelvin = 4000
+            ct_kelvin = max(min_k, min(max_k, 4000))
+
+        hs = attrs.get("hs_color")
+        hue = int(round(float(hs[0]))) % 360 if (isinstance(hs, (list, tuple)) and len(hs) >= 1) else 30
+
+        if ctrl_type == CTRL_DIMMER_CT_RGB:
+            aux_val = ct_kelvin
+            mode_txt = f"{min_k},{max_k},{hue}"
+        elif ctrl_type == CTRL_DIMMER_RGB:
+            aux_val = hue
+            mode_txt = "开启" if is_on else "关闭"
+        elif ctrl_type == CTRL_DIMMER_CT:
+            aux_val = ct_kelvin
+            mode_txt = f"{min_k},{max_k}"
+        else:
+            aux_val = ct_kelvin
+            mode_txt = "开启" if is_on else "关闭"
 
         return {
             "item_id": entity_id,
@@ -126,8 +154,8 @@ def classify_entity_state(
             "ctrl_type": ctrl_type,
             "is_on": is_on,
             "value": bri_pct,
-            "aux_value": ct_kelvin,
-            "mode_text": "开启" if is_on else "关闭",
+            "aux_value": aux_val,
+            "mode_text": mode_txt,
         }
 
     if domain == "cover":
@@ -137,6 +165,10 @@ def classify_entity_state(
         else:
             pos_int = max(0, min(100, int(round(float(pos)))))
         is_on = pos_int > 0 or st == "open"
+        supported_features = int(attrs.get("supported_features") or 0)
+        raw_tilt = attrs.get("current_tilt_position")
+        has_tilt = (raw_tilt is not None) or bool(supported_features & 128)
+        tilt_int = max(0, min(100, int(round(float(raw_tilt))))) if raw_tilt is not None else 50
         if pos_int >= 98:
             mode_text = "全开"
         elif pos_int <= 2:
@@ -147,10 +179,10 @@ def classify_entity_state(
             "item_id": entity_id,
             "name": short_name,
             "icon": "curtain",
-            "ctrl_type": CTRL_COVER,
+            "ctrl_type": CTRL_COVER_TILT if has_tilt else CTRL_COVER,
             "is_on": is_on,
             "value": pos_int,
-            "aux_value": 0,
+            "aux_value": tilt_int if has_tilt else 0,
             "mode_text": mode_text,
         }
 
@@ -174,8 +206,14 @@ def classify_entity_state(
 
     if domain in ("fan", "humidifier"):
         is_on = st == "on"
-        pct = attrs.get("percentage")
+        pct = attrs.get("percentage") if domain == "fan" else attrs.get("humidity")
         val = max(0, min(100, int(round(float(pct))))) if pct is not None else (100 if is_on else 0)
+        raw_step = attrs.get("percentage_step")
+        step_int = max(1, min(50, int(round(float(raw_step))))) if raw_step is not None else 1
+        presets = list(attrs.get("preset_modes") or attrs.get("available_modes") or [])
+        cur_preset = str(attrs.get("preset_mode") or attrs.get("mode") or "")
+        preset_csv = ",".join(str(p) for p in presets[:6])
+        mode_payload = f"{cur_preset}|{preset_csv}" if preset_csv else ("开启" if is_on else "关闭")
         icon = "fresh_air" if any(k in short_name for k in ("新风", "净化", "空气")) else "fan"
         return {
             "item_id": entity_id,
@@ -184,8 +222,8 @@ def classify_entity_state(
             "ctrl_type": CTRL_FAN,
             "is_on": is_on,
             "value": val,
-            "aux_value": 0,
-            "mode_text": "开启" if is_on else "关闭",
+            "aux_value": step_int,
+            "mode_text": mode_payload,
         }
 
     # Default: switch / input_boolean / generic toggle
@@ -229,6 +267,7 @@ class RoundPanelBridge:
         self.device_name: str = config.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)
         self.service_prefix: str = normalize_service_prefix(self.device_name)
         self.rooms: list[dict[str, Any]] = list(config.get(CONF_ROOMS, []))
+        self.name_overrides: dict[str, str] = dict(config.get(CONF_NAME_OVERRIDES, {}) or {})
         self.clock_sensors: list[str] = list(config.get(CONF_CLOCK_SENSORS, []))
         self.current_room_idx: int = 0
         self._unsubs: list[Any] = []
@@ -298,6 +337,9 @@ class RoundPanelBridge:
                 "brightness_pct": int(self.config.get(CONF_BRIGHTNESS, DEFAULT_BRIGHTNESS)),
             },
         )
+        if self.rooms:
+            names_csv = "|".join(str(r.get(ROOM_NAME, "房间")) for r in self.rooms)
+            await self._async_call_esphome("set_room_list", {"names": names_csv})
 
     async def async_push_current_room(self, keep_position: bool = True) -> None:
         room = self._current_room()
@@ -369,6 +411,7 @@ class RoundPanelBridge:
                     st.state if st else None,
                     dict(st.attributes) if st else None,
                     room_name,
+                    self.name_overrides,
                 )
                 await self._async_call_esphome(
                     "set_room_item",
@@ -423,6 +466,7 @@ class RoundPanelBridge:
                 new_state.state if new_state else None,
                 dict(new_state.attributes) if new_state else None,
                 room_name,
+                self.name_overrides,
             )
             await self._async_call_esphome(
                 "update_item_state",
@@ -455,6 +499,17 @@ class RoundPanelBridge:
                 except ValueError:
                     delta = 1
                 self.current_room_idx = (self.current_room_idx + delta) % len(self.rooms)
+                await self.async_push_clock_meta()
+                await self.async_push_current_room(keep_position=False)
+            return
+
+        if action == "room_select":
+            if self.rooms:
+                try:
+                    target_idx = int(raw_val) % len(self.rooms)
+                except ValueError:
+                    target_idx = 0
+                self.current_room_idx = target_idx
                 await self.async_push_clock_meta()
                 await self.async_push_current_room(keep_position=False)
             return
@@ -526,6 +581,25 @@ class RoundPanelBridge:
                     await self.hass.services.async_call(
                         "fan", "set_percentage", {"entity_id": item_id, "percentage": max(1, min(100, val))}
                     )
+            elif domain == "humidifier":
+                if val <= 0:
+                    await self.hass.services.async_call("humidifier", "turn_off", {"entity_id": item_id})
+                else:
+                    await self.hass.services.async_call(
+                        "humidifier", "set_humidity", {"entity_id": item_id, "humidity": max(1, min(100, val))}
+                    )
+            return
+
+        if action == "fan_preset" and domain in ("fan", "humidifier"):
+            if raw_val:
+                if domain == "fan":
+                    await self.hass.services.async_call(
+                        "fan", "set_preset_mode", {"entity_id": item_id, "preset_mode": raw_val}
+                    )
+                else:
+                    await self.hass.services.async_call(
+                        "humidifier", "set_mode", {"entity_id": item_id, "mode": raw_val}
+                    )
             return
 
         if action == "set_aux" and domain == "light":
@@ -535,8 +609,8 @@ class RoundPanelBridge:
                 return
             st = self.hass.states.get(item_id)
             attrs = st.attributes if st else {}
-            min_k = int(round(float(attrs.get("min_color_temp_kelvin") or 2700)))
-            max_k = int(round(float(attrs.get("max_color_temp_kelvin") or 6500)))
+            min_k = max(2000, min(9000, int(round(float(attrs.get("min_color_temp_kelvin") or 2000)))))
+            max_k = max(min_k, min(9000, int(round(float(attrs.get("max_color_temp_kelvin") or 9000)))))
             if raw_int >= 1000:
                 kelvin = max(min_k, min(max_k, raw_int))
             else:
@@ -544,6 +618,26 @@ class RoundPanelBridge:
                 kelvin = int(round(min_k + (pct / 100.0) * (max_k - min_k)))
             await self.hass.services.async_call(
                 "light", "turn_on", {"entity_id": item_id, "color_temp_kelvin": kelvin}
+            )
+            return
+
+        if action == "set_hue" and domain == "light":
+            try:
+                hue = int(raw_val) % 360
+            except ValueError:
+                return
+            await self.hass.services.async_call(
+                "light", "turn_on", {"entity_id": item_id, "hs_color": [hue, 100]}
+            )
+            return
+
+        if action == "set_tilt" and domain == "cover":
+            try:
+                tilt = max(0, min(100, int(raw_val)))
+            except ValueError:
+                return
+            await self.hass.services.async_call(
+                "cover", "set_cover_tilt_position", {"entity_id": item_id, "tilt_position": tilt}
             )
             return
 

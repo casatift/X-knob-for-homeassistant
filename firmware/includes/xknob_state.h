@@ -10,12 +10,12 @@
 
 namespace xknob_ui {
 
-static constexpr int MAX_CATS = 4;            // 1=场景, 2=照明, 3=窗帘, 4=空气
+static constexpr int MAX_CATS = 4;            // 1=场景, 2=照明, 3=窗帘, 4=环境
 static constexpr int MAX_ITEMS_PER_CAT = 12;
 
-static constexpr int CT_MIN_K = 2700;
-static constexpr int CT_MAX_K = 6500;
-static constexpr int CT_STEP_K = 50;    // 77 steps: 2700..6500K
+static constexpr int CT_MIN_K = 2000;
+static constexpr int CT_MAX_K = 9000;
+static constexpr int CT_STEP_K = 50;
 static constexpr int TEMP_MIN_X10 = 160; // 16 C
 static constexpr int TEMP_MAX_X10 = 300; // 30 C
 static constexpr int TEMP_STEP_X10 = 10; // 1 C (15 steps)
@@ -28,9 +28,9 @@ enum ScreenMode : int {
   SCR_SETTINGS = 4,
 };
 
-static constexpr int kSettingsCount = 2;
+static constexpr int kSettingsCount = 3;
 static constexpr const char *kSettingsLabels[kSettingsCount] = {
-    "重启", "同步"};
+    "重启", "同步", "关机"};
 
 enum CtrlType : int {
   CTRL_SCENE = 0,
@@ -40,6 +40,15 @@ enum CtrlType : int {
   CTRL_COVER = 4,
   CTRL_CLIMATE = 5,
   CTRL_FAN = 6,
+  CTRL_DIMMER_RGB = 7,
+  CTRL_DIMMER_CT_RGB = 8,
+  CTRL_COVER_TILT = 9,
+};
+
+enum LightSubmode : int {
+  LIGHT_SUB_BRI = 0,
+  LIGHT_SUB_CT = 1,
+  LIGHT_SUB_HUE = 2,
 };
 
 enum ClimateSubmode : int {
@@ -69,7 +78,13 @@ struct PanelItem {
   bool is_on = false;
   int value = 0;       // Brightness 0..100 / Cover 0..100 / Target Temp x10 (160..300) / Fan 0..100
   int last_on_value = 80;  // Remember last non-zero brightness/fan% for instant toggle-ON feedback
-  int aux_value = 0;   // Color Temp Kelvin (2700..6500) / Indoor Temp x10
+  int aux_value = 0;   // Color Temp Kelvin / Hue (RGB-only) / Cover Tilt 0..100 / Indoor Temp x10
+  int ct_min_k = 2700;
+  int ct_max_k = 6500;
+  int hue = 30;        // RGB Hue 0..359
+  int fan_step = 1;    // Fan percentage_step (1..50, e.g. 1% stepless or 33%/25% discrete)
+  std::string fan_preset;
+  std::vector<std::string> fan_presets;
   std::string mode_text;
 };
 
@@ -80,6 +95,8 @@ struct KnobState {
   std::string room_name = "未连接";
   int room_index = 0;
   int room_count = 1;
+  int room_preview_idx = 0;
+  std::vector<std::string> room_names;
   std::string clock_line1 = "等待HA同步...";
 
   int idle_timeout_s = 25;
@@ -102,7 +119,10 @@ struct KnobState {
   int detail_idx = 0;
   bool detail_came_from_cat = false;
   bool detail_dirty = false;  // Once user adjusts in detail, ignore HA state overwrites until exit!
-  bool light_ct_mode = false;
+  LightSubmode light_sub = LIGHT_SUB_BRI;
+  bool cover_tilt_mode = false;
+  bool fan_preset_mode = false;
+  int fan_preset_cursor = 0;
 
   // AC submode state
   ClimateSubmode climate_sub = CLIMATE_SUB_TEMP;
@@ -113,13 +133,75 @@ struct KnobState {
   // Settings menu cursor
   int settings_cursor = 0;
   int last_room_motor_pos = 0;
+  int last_dot_x = -999;
+  int last_dot_y = -999;
 
   // Settle-then-send debouncing (only sends 1 final value after rotation stops)
   bool pending_send_value = false;
   bool pending_send_aux = false;
   bool pending_send_fan = false;
+  bool pending_send_hue = false;
+  bool pending_send_tilt = false;
   uint32_t pending_send_deadline_ms = 0;
   int pending_val = 0;
+
+  void set_room_list(const std::string &csv) {
+    room_names.clear();
+    size_t start = 0;
+    while (start <= csv.size()) {
+      size_t bar = csv.find('|', start);
+      if (bar == std::string::npos) {
+        std::string part = csv.substr(start);
+        if (!part.empty()) room_names.push_back(part);
+        break;
+      }
+      std::string part = csv.substr(start, bar - start);
+      if (!part.empty()) room_names.push_back(part);
+      start = bar + 1;
+    }
+    if (!room_names.empty()) {
+      room_count = (int)room_names.size();
+      room_index = std::clamp(room_index, 0, room_count - 1);
+      room_preview_idx = std::clamp(room_preview_idx, 0, room_count - 1);
+    }
+  }
+
+  static void parse_light_meta(PanelItem &it, const std::string &mode_text) {
+    if (it.ctrl_type == CTRL_DIMMER_RGB) {
+      it.hue = wrap_mod(it.aux_value, 360);
+      return;
+    }
+    if (it.ctrl_type == CTRL_DIMMER_CT || it.ctrl_type == CTRL_DIMMER_CT_RGB) {
+      int a = 0, b = 0, c = 0;
+      int n = sscanf(mode_text.c_str(), "%d,%d,%d", &a, &b, &c);
+      if (n >= 2 && a >= CT_MIN_K && b <= CT_MAX_K && b >= a) {
+        it.ct_min_k = a;
+        it.ct_max_k = b;
+      }
+      if (n >= 3) {
+        it.hue = wrap_mod(c, 360);
+      }
+      return;
+    }
+    if (it.ctrl_type == CTRL_FAN) {
+      it.fan_step = (it.aux_value >= 1 && it.aux_value <= 50) ? it.aux_value : 1;
+      it.fan_presets.clear();
+      it.fan_preset.clear();
+      size_t bar = mode_text.find('|');
+      if (bar != std::string::npos) {
+        it.fan_preset = mode_text.substr(0, bar);
+        std::string rest = mode_text.substr(bar + 1);
+        size_t s = 0;
+        while (s <= rest.size()) {
+          size_t comma = rest.find(',', s);
+          std::string p = (comma == std::string::npos) ? rest.substr(s) : rest.substr(s, comma - s);
+          if (!p.empty()) it.fan_presets.push_back(p);
+          if (comma == std::string::npos) break;
+          s = comma + 1;
+        }
+      }
+    }
+  }
 
   void clear_room_items() {
     for (int c = 0; c < MAX_CATS; c++) {
@@ -177,8 +259,10 @@ struct KnobState {
     it.ctrl_type = ctrl_type;
     it.is_on = is_on;
     it.value = value;
+    if (value > 0) it.last_on_value = value;
     it.aux_value = aux_value;
     it.mode_text = mode_text;
+    parse_light_meta(it, mode_text);
     if (idx + 1 > item_counts[c]) {
       item_counts[c] = idx + 1;
     }
@@ -198,10 +282,15 @@ struct KnobState {
     detail_idx = idx;
     detail_came_from_cat = from_cat;
     detail_dirty = false;
-    light_ct_mode = false;
+    light_sub = LIGHT_SUB_BRI;
+    cover_tilt_mode = false;
+    fan_preset_mode = false;
+    fan_preset_cursor = 0;
     pending_send_value = false;
     pending_send_aux = false;
     pending_send_fan = false;
+    pending_send_hue = false;
+    pending_send_tilt = false;
     screen = SCR_DETAIL;
 
     auto *it = current_detail_item();
@@ -209,7 +298,12 @@ struct KnobState {
       if (!it->is_on) {
         climate_sub = CLIMATE_SUB_MODE;
         climate_entered_off = true;
-        climate_mode_cursor = 0;  // Default highlight "制冷" for 1-click turn on
+        climate_mode_cursor = 0;  // Default highlight cool
+      } else if (it->mode_text == "送风" || it->mode_text == "fan_only") {
+        // Fan-only has no target temp -> jump straight to fan speed control!
+        climate_sub = CLIMATE_SUB_FAN;
+        climate_entered_off = false;
+        climate_mode_cursor = 3;
       } else {
         climate_sub = CLIMATE_SUB_TEMP;
         climate_entered_off = false;
@@ -237,8 +331,10 @@ struct KnobState {
         if (items[c][i].valid && items[c][i].item_id == id) {
           items[c][i].is_on = is_on;
           items[c][i].value = value;
+          if (value > 0) items[c][i].last_on_value = value;
           items[c][i].aux_value = aux_value;
           items[c][i].mode_text = mode_text;
+          parse_light_meta(items[c][i], mode_text);
           return true;
         }
       }
@@ -327,8 +423,9 @@ struct KnobState {
     }
     if (screen == SCR_LIST) {
       if (current_row == 0) {
-        last_room_motor_pos = room_index;
-        xknob::g_motor.set_preset(xknob::HAPTIC_MENU_DETENTS, std::max(1, room_count), room_index);
+        room_preview_idx = std::clamp(room_index, 0, std::max(0, room_count - 1));
+        last_room_motor_pos = room_preview_idx;
+        xknob::g_motor.set_preset(xknob::HAPTIC_MENU_DETENTS, std::max(1, room_count), room_preview_idx);
       } else {
         int cnt = std::max(1, item_counts[current_row - 1]);
         int idx = std::clamp(row_item_idx[current_row], 0, cnt - 1);
@@ -346,21 +443,48 @@ struct KnobState {
         xknob::g_motor.set_preset(xknob::HAPTIC_ON_OFF_SNAP, 2, it->is_on ? 1 : 0);
         break;
       case CTRL_DIMMER_CT:
-        if (light_ct_mode) {
-          int k = (it->aux_value >= CT_MIN_K && it->aux_value <= CT_MAX_K) ? it->aux_value : 4000;
-          int step = std::clamp((k - CT_MIN_K + CT_STEP_K / 2) / CT_STEP_K, 0, 76);
-          xknob::g_motor.set_preset(xknob::HAPTIC_COLOR_TEMP, 77, step);
+      case CTRL_DIMMER_CT_RGB:
+      case CTRL_DIMMER_RGB:
+        if (light_sub == LIGHT_SUB_CT && (it->ctrl_type == CTRL_DIMMER_CT || it->ctrl_type == CTRL_DIMMER_CT_RGB)) {
+          int min_k = std::clamp(it->ct_min_k, CT_MIN_K, CT_MAX_K);
+          int max_k = std::clamp(it->ct_max_k, min_k + CT_STEP_K, CT_MAX_K);
+          int steps = std::max(2, (max_k - min_k) / CT_STEP_K + 1);
+          int k = std::clamp(it->aux_value, min_k, max_k);
+          int pos = std::clamp((k - min_k + CT_STEP_K / 2) / CT_STEP_K, 0, steps - 1);
+          xknob::g_motor.set_preset(xknob::HAPTIC_COLOR_TEMP, steps, pos);
+          break;
+        }
+        if (light_sub == LIGHT_SUB_HUE && (it->ctrl_type == CTRL_DIMMER_RGB || it->ctrl_type == CTRL_DIMMER_CT_RGB)) {
+          xknob::g_motor.set_preset(xknob::HAPTIC_RGB_HUE, 0, wrap_mod(it->hue, 360) / 5);
           break;
         }
         [[fallthrough]];
-      case CTRL_DIMMER:
-      case CTRL_FAN: {
+      case CTRL_DIMMER: {
         int step = std::clamp(it->value, 0, 100);
         xknob::g_motor.set_preset(xknob::HAPTIC_FINE_DIMMER, 101, step);
         break;
       }
-      case CTRL_COVER: {
-        int step = std::clamp(it->value, 0, 100);
+      case CTRL_FAN: {
+        if (fan_preset_mode && !it->fan_presets.empty()) {
+          int n = (int)it->fan_presets.size();
+          xknob::g_motor.set_preset(xknob::HAPTIC_MENU_DETENTS, n, std::clamp(fan_preset_cursor, 0, n - 1));
+        } else {
+          int st = std::clamp(it->fan_step, 1, 50);
+          if (st >= 10) {
+            // Discrete speeds (e.g. 3-speed 33% or 4-speed 25%) -> crisp coarse thermostat detents!
+            int max_idx = std::max(1, (100 + st / 2) / st);
+            int cur_idx = it->is_on ? std::clamp((it->value + st / 2) / st, 0, max_idx) : 0;
+            xknob::g_motor.set_preset(xknob::HAPTIC_CLIMATE_TEMP, max_idx + 1, cur_idx);
+          } else {
+            int step = it->is_on ? std::clamp(it->value, 0, 100) : 0;
+            xknob::g_motor.set_preset(xknob::HAPTIC_FINE_DIMMER, 101, step);
+          }
+        }
+        break;
+      }
+      case CTRL_COVER:
+      case CTRL_COVER_TILT: {
+        int step = std::clamp((it->ctrl_type == CTRL_COVER_TILT && cover_tilt_mode) ? it->aux_value : it->value, 0, 100);
         xknob::g_motor.set_preset(xknob::HAPTIC_COVER_STEPS, 101, step);
         break;
       }
@@ -391,7 +515,7 @@ struct KnobState {
       case 1: return "场景";
       case 2: return "照明";
       case 3: return "窗帘";
-      case 4: return "空气";
+      case 4: return "环境";
       default: return "";
     }
   }
@@ -410,30 +534,78 @@ struct KnobState {
   static uint32_t cat_color(int row) {
     switch (row) {
       case 0: return 0x94A3B8;
-      case 1: return 0xF59E0B;
-      case 2: return 0xFACC15;
-      case 3: return 0x2DD4BF;
-      case 4: return 0x38BDF8;
+      case 1: return 0xA78BFA;
+      case 2: return 0xF59E0B;
+      case 3: return 0x38BDF8;
+      case 4: return 0x34D399;
       default: return 0xFFFFFF;
     }
   }
 
-  // Kelvin (2700K..6500K) to rich authentic light RGB hex
-  static uint32_t kelvin_to_hex(int kelvin) {
-    float t = std::clamp((float)(kelvin - CT_MIN_K) / (float)(CT_MAX_K - CT_MIN_K), 0.0f, 1.0f);
-    int r, g, b;
-    if (t < 0.5f) {
-      float u = t * 2.0f;
-      r = 255;
-      g = (int)(168 + u * 72);   // 168 -> 240
-      b = (int)(68 + u * 147);   // 68 -> 215
-    } else {
-      float u = (t - 0.5f) * 2.0f;
-      r = (int)(255 - u * 47);   // 255 -> 208
-      g = (int)(240 - u * 6);    // 240 -> 234
-      b = (int)(215 + u * 40);   // 215 -> 255
-    }
+  static uint32_t lerp_rgb(const int c0[3], const int c1[3], float u) {
+    u = std::clamp(u, 0.0f, 1.0f);
+    int r = (int)(c0[0] + u * (c1[0] - c0[0]));
+    int g = (int)(c0[1] + u * (c1[1] - c0[1]));
+    int b = (int)(c0[2] + u * (c1[2] - c0[2]));
     return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+  }
+
+  // True physical blackbody Kelvin (2000K..9000K, zero green/mud in mid-range!)
+  static uint32_t kelvin_to_hex(int kelvin) {
+    static constexpr float T[5] = {2000.0f, 3400.0f, 4800.0f, 6500.0f, 9000.0f};
+    static constexpr int C[5][3] = {
+        {255, 118, 24},   // 2000K deep candle amber
+        {255, 190, 96},   // 3400K warm golden light
+        {255, 245, 232},  // 4800K pure daylight white
+        {204, 234, 255},  // 6500K crisp ice daylight
+        {125, 188, 255},  // 9000K clear cool sky blue
+    };
+    float k = std::clamp((float)kelvin, T[0], T[4]);
+    for (int i = 0; i < 4; i++) {
+      if (k <= T[i + 1]) {
+        return lerp_rgb(C[i], C[i + 1], (k - T[i]) / (T[i + 1] - T[i]));
+      }
+    }
+    return lerp_rgb(C[3], C[4], 1.0f);
+  }
+
+  // Zero-green high-contrast liquid fill color for brightness page (pure white text always crisp)
+  static uint32_t kelvin_to_liquid_hex(int kelvin) {
+    static constexpr float T[5] = {2000.0f, 3600.0f, 4800.0f, 6500.0f, 9000.0f};
+    static constexpr int C[5][3] = {
+        {217, 91, 14},    // 2000K rich sunset amber
+        {224, 138, 24},   // 3600K saturated warm gold
+        {148, 116, 152},  // 4800K neutral dusk (zero green!)
+        {59, 130, 214},   // 6500K clear cool blue
+        {37, 99, 235},    // 9000K deep sapphire blue
+    };
+    float k = std::clamp((float)kelvin, T[0], T[4]);
+    for (int i = 0; i < 4; i++) {
+      if (k <= T[i + 1]) {
+        return lerp_rgb(C[i], C[i + 1], (k - T[i]) / (T[i + 1] - T[i]));
+      }
+    }
+    return lerp_rgb(C[3], C[4], 1.0f);
+  }
+
+  // HSV (hue 0..359, sat 0..1, val 0..1) -> RGB hex for RGB lights
+  static uint32_t hsv_to_hex(int hue_deg, float s, float v) {
+    float h = (float)wrap_mod(hue_deg, 360) / 60.0f;
+    int hi = (int)h % 6;
+    float f = h - (int)h;
+    float p = v * (1.0f - s);
+    float q = v * (1.0f - f * s);
+    float t = v * (1.0f - (1.0f - f) * s);
+    float r = 0, g = 0, b = 0;
+    switch (hi) {
+      case 0: r = v; g = t; b = p; break;
+      case 1: r = q; g = v; b = p; break;
+      case 2: r = p; g = v; b = t; break;
+      case 3: r = p; g = q; b = v; break;
+      case 4: r = t; g = p; b = v; break;
+      default: r = v; g = p; b = q; break;
+    }
+    return ((uint32_t)(r * 255) << 16) | ((uint32_t)(g * 255) << 8) | (uint32_t)(b * 255);
   }
 
   // Scale RGB color by brightness percentage (0% = pitch black, 100% = full glow)
@@ -452,6 +624,24 @@ struct KnobState {
     int g = (hex >> 8) & 0xFF;
     int b = hex & 0xFF;
     return (r * 299 + g * 587 + b * 114) > 145000;
+  }
+
+  static const char *climate_mode_icon(const std::string &mode_id_or_zh) {
+    if (mode_id_or_zh == "cool" || mode_id_or_zh == "制冷") return "\uE165";      // lucide snowflake
+    if (mode_id_or_zh == "heat" || mode_id_or_zh == "制热") return "\uE178";      // lucide hollow sun
+    if (mode_id_or_zh == "dry" || mode_id_or_zh == "除湿") return "\uE0B4";       // lucide droplet
+    if (mode_id_or_zh == "fan_only" || mode_id_or_zh == "送风") return "\uE1B0";  // lucide wind
+    if (mode_id_or_zh == "auto" || mode_id_or_zh == "自动") return "";            // "AUTO" typography
+    return "\uE140";                                                              // lucide power
+  }
+
+  static uint32_t climate_mode_liquid(const std::string &mode_id_or_zh) {
+    if (mode_id_or_zh == "cool" || mode_id_or_zh == "制冷") return 0x2563EB;      // SmartKnob royal blue
+    if (mode_id_or_zh == "heat" || mode_id_or_zh == "制热") return 0xC2410C;      // Warm ember orange
+    if (mode_id_or_zh == "auto" || mode_id_or_zh == "自动") return 0x059669;      // Crisp emerald
+    if (mode_id_or_zh == "fan_only" || mode_id_or_zh == "送风") return 0x0284C7;  // Ocean cyan
+    if (mode_id_or_zh == "dry" || mode_id_or_zh == "除湿") return 0x5B21B6;       // SmartKnob deep violet
+    return 0x1E293B;
   }
 
   static uint32_t climate_mode_bg(const std::string &mode_id_or_zh) {
@@ -473,20 +663,18 @@ struct KnobState {
   }
 
   static const char *icon_glyph(const std::string &key, bool is_on) {
-    if (key == "room" || key == "home") return "\U000F02DC";
-    if (key == "scene") return "\U000F04CE";
-    if (key == "sleep" || key == "moon") return "\U000F0594";
-    if (key == "sun") return "\U000F0599";
-    if (key == "movie") return "\U000F0381";
-    if (key == "away") return "\U000F0341";
-    if (key == "light") return is_on ? "\U000F06E8" : "\U000F0335";
-    if (key == "switch") return "\U000F0425";
-    if (key == "curtain") return "\U000F00AC";
-    if (key == "ac") return "\U000F001B";
-    if (key == "fan") return "\U000F0210";
-    if (key == "fresh_air") return "\U000F0D43";
-    if (key == "check") return "\U000F012C";
-    return "\U000F0425";
+    (void)is_on;
+    if (key == "room" || key == "home") return "\uE0F5";         // lucide house
+    if (key == "scene" || key == "sleep" || key == "moon" ||
+        key == "movie" || key == "away") return "\uE47E";        // lucide sparkle
+    if (key == "sun") return "\uE178";                           // lucide sun
+    if (key == "light") return "\uE1C2";                         // lucide lightbulb
+    if (key == "switch") return "\uE140";                        // lucide power
+    if (key == "curtain") return "\uE3C0";                       // lucide blinds/curtain
+    if (key == "ac" || key == "env" || key == "fan" ||
+        key == "fresh_air") return "\uE1B0";                     // lucide wind
+    if (key == "check") return "\uE06C";                         // lucide check
+    return "\uE140";
   }
 
   std::string format_item_status(const PanelItem &it) const {

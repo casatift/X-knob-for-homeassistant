@@ -7,7 +7,9 @@
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "driver/rtc_io.h"
 #include "driver/spi_master.h"
+#include "esp_sleep.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -51,14 +53,18 @@ enum HapticPreset : int {
   HAPTIC_ON_OFF_SNAP = 2,     // Strong bistable 60-deg ON/OFF toggle switch feel
   HAPTIC_FINE_DIMMER = 3,     // 101-step (0..100% by 1%) ultra-smooth detents with endstops
   HAPTIC_COVER_STEPS = 4,     // 101-step (0..100% by 1%) smooth detents with endstops
-  HAPTIC_CLIMATE_TEMP = 5,    // 29-step (16.0..30.0 C by 0.5 C) thermostat detents with endstops
-  HAPTIC_COLOR_TEMP = 6,      // 77-step (2700K..6500K by 50K) smooth detents with endstops
+  HAPTIC_CLIMATE_TEMP = 5,    // 15-step (16..30 C by 1 C) thermostat detents with endstops
+  HAPTIC_COLOR_TEMP = 6,      // Dynamic entity Kelvin range (e.g. 2700..6500K or 2000..9000K) by 50K
+  HAPTIC_RGB_HUE = 7,         // Infinite 360-deg circular hue wheel (5 deg/step)
 };
 
 class XKnobMotor {
  public:
   void init() {
     if (initialized_) return;
+
+    // 0. Release any deep-sleep GPIO hold from prior power_off() (do NOT reconfigure GPIO5, owned by ESPHome!)
+    gpio_deep_sleep_hold_dis();
 
     // 1. Latch X-Knob power rails immediately (matches power.cpp)
     gpio_config_t pwr_cfg = {};
@@ -67,6 +73,13 @@ class XKnobMotor {
     gpio_config(&pwr_cfg);
     gpio_set_level((gpio_num_t)PIN_BATTERY_OFF, 0);
     gpio_set_level((gpio_num_t)PIN_ON_OFF, 1);
+
+    // Wait for 5V motor boost rail + MT6701 to settle, and wait for user finger to release button (GPIO5 already configured by ESPHome)
+    vTaskDelay(pdMS_TO_TICKS(150));
+    for (int wait_ms = 0; wait_ms < 2500 && gpio_get_level(GPIO_NUM_5) == 0; wait_ms += 20) {
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    vTaskDelay(pdMS_TO_TICKS(250));
 
     // 2. Init MT6701 on SPI3_HOST (SPI2_HOST is used by GC9A01 display)
     spi_bus_config_t buscfg = {};
@@ -184,26 +197,39 @@ class XKnobMotor {
         c.tick_strength = 2.0f;
         c.tick_ms = 4;
         break;
-      case HAPTIC_CLIMATE_TEMP:
-        // 16..30 C by 1 C: crisp thermostat clicks + hard wall at 16 & 30
-        c.num_positions = 15;
-        c.position = std::clamp<int32_t>(init_pos, 0, 14);
-        c.position_width_rad = 12.0f * kPi / 180.0f;
+      case HAPTIC_CLIMATE_TEMP: {
+        // Discrete thermostat / multi-speed fan clicks + hard endstops
+        int32_t steps = std::clamp<int32_t>(num_positions > 0 ? num_positions : 15, 2, 40);
+        c.num_positions = steps;
+        c.position = std::clamp<int32_t>(init_pos, 0, steps - 1);
+        c.position_width_rad = (steps <= 6 ? 24.0f : 12.0f) * kPi / 180.0f;
         c.detent_strength = 2.0f;
         c.endstop_strength = 7.0f;
         c.snap_point = 1.05f;
         c.tick_strength = 2.2f;
         c.tick_ms = 5;
         break;
-      case HAPTIC_COLOR_TEMP:
-        // 2700K..6500K by 50K: light crisp micro-ticks + hard wall at 2700K & 6500K
-        c.num_positions = 77;
-        c.position = std::clamp<int32_t>(init_pos, 0, 76);
-        c.position_width_rad = 3.5f * kPi / 180.0f;
+      }
+      case HAPTIC_COLOR_TEMP: {
+        int32_t steps = std::clamp<int32_t>(num_positions, 2, 200);
+        c.num_positions = steps;
+        c.position = std::clamp<int32_t>(init_pos, 0, steps - 1);
+        c.position_width_rad = (steps > 100 ? 2.5f : 3.5f) * kPi / 180.0f;
         c.detent_strength = 1.8f;
         c.endstop_strength = 7.0f;
         c.snap_point = 1.05f;
         c.tick_strength = 2.0f;
+        c.tick_ms = 4;
+        break;
+      }
+      case HAPTIC_RGB_HUE:
+        c.num_positions = 0;
+        c.position = init_pos;
+        c.position_width_rad = 5.0f * kPi / 180.0f;
+        c.detent_strength = 1.2f;
+        c.endstop_strength = 0.0f;
+        c.snap_point = 1.05f;
+        c.tick_strength = 1.6f;
         c.tick_ms = 4;
         break;
     }
@@ -226,6 +252,24 @@ class XKnobMotor {
     portEXIT_CRITICAL(&mux_);
   }
 
+  // Hardware power-off (matches SmallPond/X-Knob power.cpp: double-pulse GPIO7 + deep sleep on USB)
+  void power_off() {
+    set_sleeping(true);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    disable_pwm();
+    gpio_set_level((gpio_num_t)PIN_BATTERY_OFF, 1);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    gpio_set_level((gpio_num_t)PIN_BATTERY_OFF, 0);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    gpio_set_level((gpio_num_t)PIN_BATTERY_OFF, 1);
+
+    rtc_gpio_init(GPIO_NUM_5);
+    rtc_gpio_pullup_en(GPIO_NUM_5);
+    rtc_gpio_pulldown_dis(GPIO_NUM_5);
+    esp_sleep_enable_ext0_wakeup(GPIO_NUM_5, 0);
+    esp_deep_sleep_start();
+  }
+
   // Poll from Core 0 (LVGL/ESPHome loop). Returns true if logical detent position changed.
   bool consume_position(int32_t &out_pos, bool &out_endstop) {
     bool changed = pos_dirty_.exchange(false);
@@ -237,6 +281,12 @@ class XKnobMotor {
   // Check if user rotated the knob significantly while sleeping (to wake up)
   bool consume_wake_motion() {
     return wake_motion_.exchange(false);
+  }
+
+  // Continuous visual angle in radians (0 = 12 o'clock, increases clockwise),
+  // including SmartKnob-style logarithmic rubber-band overshoot at endstops.
+  float get_visual_angle_rad() const {
+    return latest_visual_rad_.load();
   }
 
  private:
@@ -318,26 +368,43 @@ class XKnobMotor {
   }
 
   void calibrate_foc() {
-    prev_raw_angle_ = read_raw_angle();
-    prev_sensor_us_ = esp_timer_get_time();
-    shaft_angle_ = prev_raw_angle_;
+    calibrated_ = false;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      prev_raw_angle_ = read_raw_angle();
+      prev_sensor_us_ = esp_timer_get_time();
+      full_rotations_ = 0;
+      shaft_angle_ = prev_raw_angle_;
 
-    // Move electrical angle forward using Uq (exact SimpleFOC alignment convention!)
-    float mid_angle = shaft_angle_;
-    for (int i = 0; i <= 100; i++) {
-      float angle = 1.5f * kPi + (float)i * (k2Pi / 100.0f);
-      set_phase_voltage(1.6f, 0.0f, angle);
+      // Move electrical angle forward using Uq (exact SimpleFOC alignment convention!)
+      float mid_angle = shaft_angle_;
+      for (int i = 0; i <= 100; i++) {
+        float angle = 1.5f * kPi + (float)i * (k2Pi / 100.0f);
+        set_phase_voltage(1.6f, 0.0f, angle);
+        update_sensor();
+        vTaskDelay(pdMS_TO_TICKS(3));
+      }
+      float end_angle = shaft_angle_;
+      float delta = end_angle - mid_angle;
+
+      // Expect ~51 deg (0.89 rad) mechanical travel for 1 electrical revolution of 7PP motor.
+      // Reject if user finger held the knob still during wake-up!
+      if (fabsf(delta) < 0.25f) {
+        disable_pwm();
+        vTaskDelay(pdMS_TO_TICKS(350));
+        continue;
+      }
+
+      sensor_dir_ = (delta >= 0.0f) ? 1.0f : -1.0f;
+
+      // Align rotor to Uq at 3*PI/2 to capture exact zero electrical offset
+      set_phase_voltage(1.6f, 0.0f, 1.5f * kPi);
+      vTaskDelay(pdMS_TO_TICKS(450));
       update_sensor();
-      vTaskDelay(pdMS_TO_TICKS(3));
+      zero_electric_angle_ = normalize_angle(sensor_dir_ * (float)kPolePairs * read_raw_angle());
+      disable_pwm();
+      calibrated_ = true;
+      return;
     }
-    float end_angle = shaft_angle_;
-    sensor_dir_ = (end_angle >= mid_angle) ? 1.0f : -1.0f;
-
-    // Align rotor to Uq at 3*PI/2 to capture exact zero electrical offset
-    set_phase_voltage(1.6f, 0.0f, 1.5f * kPi);
-    vTaskDelay(pdMS_TO_TICKS(500));
-    update_sensor();
-    zero_electric_angle_ = normalize_angle(sensor_dir_ * (float)kPolePairs * read_raw_angle());
     disable_pwm();
   }
 
@@ -494,7 +561,22 @@ class XKnobMotor {
            (angle_to_center < 0.0f && cfg_.position == cfg_.num_positions - 1));
       latest_outbound_.store(out_of_bounds);
 
-      if (fabsf(shaft_velocity_) > 60.0f ||
+      // Export continuous physical angle with SmartKnob-style logarithmic endstop rubber-banding
+      if (cfg_.position_width_rad > 1e-4f) {
+        float sub_unit = -angle_to_center / cfg_.position_width_rad;
+        float sub_rad = sub_unit * cfg_.position_width_rad;
+        const float kOverScale = 5.0f * kPi / 180.0f;
+        if (cfg_.num_positions > 0) {
+          if (cfg_.position == 0 && sub_unit < 0.0f) {
+            sub_rad = -logf(1.0f + (-sub_rad) / kOverScale) * kOverScale;
+          } else if (cfg_.position == cfg_.num_positions - 1 && sub_unit > 0.0f) {
+            sub_rad = logf(1.0f + sub_rad / kOverScale) * kOverScale;
+          }
+        }
+        latest_visual_rad_.store((float)cfg_.position * cfg_.position_width_rad + sub_rad);
+      }
+
+      if (!calibrated_ || fabsf(shaft_velocity_) > 60.0f ||
           (!out_of_bounds && cfg_.detent_strength <= 0.001f)) {
         disable_pwm();
       } else {
@@ -520,6 +602,7 @@ class XKnobMotor {
   }
 
   bool initialized_ = false;
+  bool calibrated_ = false;
   spi_device_handle_t mt6701_spi_ = nullptr;
   TaskHandle_t task_handle_ = nullptr;
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
@@ -546,6 +629,7 @@ class XKnobMotor {
   std::atomic<bool> latest_outbound_{false};
   std::atomic<bool> pos_dirty_{false};
   std::atomic<bool> wake_motion_{false};
+  std::atomic<float> latest_visual_rad_{0.0f};
 };
 
 inline XKnobMotor g_motor;

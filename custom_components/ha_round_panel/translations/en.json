@@ -26,6 +26,7 @@
         "menu_options": {
           "add_room": "Add Room",
           "manage_rooms": "Edit / Reorder / Delete Rooms",
+          "rename_entities": "Custom Entity Display Names",
           "global_settings": "Global Display & Clock Settings"
         }
       },
@@ -45,7 +46,7 @@
           "scenes": "1. Scenes & Scripts (Swipe left/right, tap to execute)",
           "lights": "2. Lighting (Lights & Switches)",
           "covers": "3. Covers & Curtains",
-          "air": "4. Air (Climate / Fresh Air / Fans)"
+          "air": "4. Environment (Climate / Fresh Air / Fans)"
         }
       },
       "manage_rooms": {
@@ -62,7 +63,15 @@
           "scenes": "1. Scenes & Scripts",
           "lights": "2. Lighting",
           "covers": "3. Covers & Curtains",
-          "air": "4. Air (Climate / Fresh Air / Fans)"
+          "air": "4. Environment (Climate / Fresh Air / Fans)"
+        }
+      },
+      "rename_entities": {
+        "title": "Custom Entity Display Names",
+        "description": "Override how an entity is named on the knob screen without changing its Home Assistant name. Leave blank to reset.",
+        "data": {
+          "entity_id": "Entity",
+          "custom_name": "Knob Display Name (max 10 chars, blank to reset)"
         }
       },
       "global_settings": {

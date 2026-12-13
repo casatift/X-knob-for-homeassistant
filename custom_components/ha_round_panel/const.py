@@ -11,6 +11,7 @@ CONF_IDLE_TIMEOUT = "idle_timeout_s"
 CONF_SLEEP_TIMEOUT = "sleep_timeout_s"
 CONF_BRIGHTNESS = "brightness_pct"
 CONF_ROOMS = "rooms"
+CONF_NAME_OVERRIDES = "name_overrides"
 
 ROOM_ID = "id"
 ROOM_NAME = "name"
@@ -39,6 +40,9 @@ CTRL_DIMMER_CT = 3
 CTRL_COVER = 4
 CTRL_CLIMATE = 5
 CTRL_FAN = 6
+CTRL_DIMMER_RGB = 7
+CTRL_DIMMER_CT_RGB = 8
+CTRL_COVER_TILT = 9
 
 MAX_ITEMS_PER_CAT = 12
 

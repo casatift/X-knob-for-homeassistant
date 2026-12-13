@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 $yaml = Join-Path $PSScriptRoot "x-knob.yaml"
 $assetsDir = Join-Path $PSScriptRoot "assets"
 
-$requiredFonts = @("Deng.ttf", "Dengb.ttf", "bahnschrift.ttf", "mdi.ttf")
+$requiredFonts = @("msyh.ttf", "bahnschrift.ttf", "lucide.ttf")
 $missing = $requiredFonts | Where-Object { -not (Test-Path (Join-Path $assetsDir $_)) }
 if ($missing.Count -gt 0) {
     Write-Host "Missing font files in ${assetsDir}: $($missing -join ', ')" -ForegroundColor Yellow

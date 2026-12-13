@@ -18,6 +18,7 @@ from .const import (
     CONF_CLOCK_SENSORS,
     CONF_DEVICE_NAME,
     CONF_IDLE_TIMEOUT,
+    CONF_NAME_OVERRIDES,
     CONF_ROOMS,
     CONF_SLEEP_TIMEOUT,
     DEFAULT_BRIGHTNESS,
@@ -136,6 +137,7 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
         menu_options = ["add_room"]
         if self._rooms():
             menu_options.append("manage_rooms")
+            menu_options.append("rename_entities")
         menu_options.append("global_settings")
         return self.async_show_menu(step_id="init", menu_options=menu_options)
 
@@ -207,7 +209,7 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
         room_opts = [
             selector.SelectOptionDict(
                 value=str(r[ROOM_ID]),
-                label=f"{i + 1}. {r[ROOM_NAME]} (场景{len(r.get(ROOM_SCENES, []))} / 灯{len(r.get(ROOM_LIGHTS, []))} / 帘{len(r.get(ROOM_COVERS, []))} / 空气{len(r.get(ROOM_AIR, []))})",
+                label=f"{i + 1}. {r[ROOM_NAME]} (场景{len(r.get(ROOM_SCENES, []))} / 灯{len(r.get(ROOM_LIGHTS, []))} / 帘{len(r.get(ROOM_COVERS, []))} / 环境{len(r.get(ROOM_AIR, []))})",
             )
             for i, r in enumerate(rooms)
         ]
@@ -247,6 +249,52 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
             step_id="edit_room_entities",
             data_schema=_room_entities_schema(target),
         )
+
+    # -------- Rename Entity Display Aliases (Panel-Only) --------
+    async def async_step_rename_entities(self, user_input: dict[str, Any] | None = None):
+        overrides: dict[str, str] = dict(self._merged.get(CONF_NAME_OVERRIDES, {}) or {})
+        if user_input is not None:
+            eid = str(user_input.get("entity_id", "")).strip()
+            new_name = str(user_input.get("custom_name", "")).strip()
+            if eid:
+                if new_name:
+                    overrides[eid] = new_name[:10]
+                else:
+                    overrides.pop(eid, None)
+                self._merged[CONF_NAME_OVERRIDES] = overrides
+            return self._save_options()
+
+        opts: list[selector.SelectOptionDict] = []
+        seen: set[str] = set()
+        for r in self._rooms():
+            rname = str(r.get(ROOM_NAME, "房间"))
+            for key in (ROOM_SCENES, ROOM_LIGHTS, ROOM_COVERS, ROOM_AIR):
+                for eid in r.get(key, []):
+                    if eid in seen:
+                        continue
+                    seen.add(eid)
+                    st = self.hass.states.get(eid)
+                    friendly = (st.attributes.get("friendly_name") if st else None) or eid
+                    cur_alias = overrides.get(eid, "")
+                    suffix = f" [已改名: {cur_alias}]" if cur_alias else ""
+                    opts.append(
+                        selector.SelectOptionDict(
+                            value=eid,
+                            label=f"{rname} · {friendly}{suffix}",
+                        )
+                    )
+        if not opts:
+            return await self.async_step_init()
+
+        schema = vol.Schema(
+            {
+                vol.Required("entity_id", default=opts[0]["value"]): selector.SelectSelector(
+                    selector.SelectSelectorConfig(options=opts, mode=selector.SelectSelectorMode.DROPDOWN)
+                ),
+                vol.Optional("custom_name", default=""): selector.TextSelector(),
+            }
+        )
+        return self.async_show_form(step_id="rename_entities", data_schema=schema)
 
     # -------- Global Panel Settings --------
     async def async_step_global_settings(self, user_input: dict[str, Any] | None = None):
