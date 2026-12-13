@@ -200,7 +200,7 @@ display:
     cs_pin: GPIO10
     dc_pin: GPIO14
     reset_pin: GPIO9
-    data_rate: 80MHz
+    data_rate: 20MHz
     invert_colors: true
     update_interval: never
     auto_clear_enabled: false
