@@ -844,10 +844,30 @@ script:
       msg: string
     then:
       - lambda: |-
-          lv_obj_remove_flag(id(toast_circle), LV_OBJ_FLAG_HIDDEN);
-      - delay: 650ms
+          auto &k = xknob_ui::g_knob;
+          if (k.screen == xknob_ui::SCR_LIST) {
+            uint32_t acc = k.cat_color(k.current_row);
+            lv_obj_set_style_text_color(id(list_cat_icon), lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+            lv_obj_set_style_border_color(id(list_outer_ring), lv_color_hex(acc), LV_PART_MAIN);
+            lv_obj_set_style_border_width(id(list_outer_ring), 2, LV_PART_MAIN);
+            id(update_rgb_ring).execute((int)acc, 0.48f);
+          } else {
+            lv_obj_set_style_border_color(id(clock_outer_ring), lv_color_hex(0x38BDF8), LV_PART_MAIN);
+            lv_obj_set_style_border_width(id(clock_outer_ring), 2, LV_PART_MAIN);
+            id(update_rgb_ring).execute(0x38BDF8, 0.40f);
+          }
+      - delay: 360ms
       - lambda: |-
-          lv_obj_add_flag(id(toast_circle), LV_OBJ_FLAG_HIDDEN);
+          auto &k = xknob_ui::g_knob;
+          uint32_t acc = k.cat_color(k.current_row);
+          lv_obj_set_style_text_color(id(list_cat_icon), lv_color_hex(acc), LV_PART_MAIN);
+          lv_obj_set_style_border_color(id(list_outer_ring), lv_color_hex(0x1E293B), LV_PART_MAIN);
+          lv_obj_set_style_border_width(id(list_outer_ring), 1, LV_PART_MAIN);
+          lv_obj_set_style_border_color(id(clock_outer_ring), lv_color_hex(0x1E293B), LV_PART_MAIN);
+          lv_obj_set_style_border_width(id(clock_outer_ring), 1, LV_PART_MAIN);
+          if (k.screen == xknob_ui::SCR_LIST) {
+            id(update_rgb_ring).execute((int)acc, 0.20f);
+          }
 
   - id: refresh_active_screen
     mode: restart
@@ -1328,32 +1348,13 @@ lvgl:
       text_color: 0xF8FAFC
       text_font: font_cn_17
 
-  top_layer:
-    widgets:
-      - obj:
-          id: toast_circle
-          align: CENTER
-          width: 72
-          height: 72
-          radius: 36
-          bg_color: 0x10B981
-          bg_opa: 92%
-          border_width: 0
-          hidden: true
-          scrollbar_mode: "OFF"
-          widgets:
-            - label:
-                align: CENTER
-                text: "\uE06C"
-                text_font: font_mdi_56
-                text_color: 0xFFFFFF
-
   pages:
     # ---------- Page 1: Standby Clock (方案 B: 1px thin ring + cyan sec dot + tight centered time/sensor) ----------
     - id: page_clock
       bg_color: 0x000000
       widgets:
         - obj:
+            id: clock_outer_ring
             align: CENTER
             width: 220
             height: 220
@@ -1436,6 +1437,7 @@ lvgl:
       bg_color: 0x000000
       widgets:
         - obj:
+            id: list_outer_ring
             align: CENTER
             width: 220
             height: 220
