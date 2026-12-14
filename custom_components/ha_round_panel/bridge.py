@@ -347,8 +347,12 @@ class RoundPanelBridge:
         if not self.hass.services.has_service("esphome", service_name):
             _LOGGER.debug("ESPHome service esphome.%s not available (panel offline)", service_name)
             return False
-        await self.hass.services.async_call("esphome", service_name, data, blocking=blocking)
-        return True
+        try:
+            await self.hass.services.async_call("esphome", service_name, data, blocking=blocking)
+            return True
+        except Exception as err:
+            _LOGGER.debug("ESPHome service esphome.%s call skipped (panel offline): %s", service_name, err)
+            return False
 
     async def async_push_clock_meta(self) -> None:
         room = self._current_room()

@@ -1,8 +1,11 @@
-# X-Knob for Home Assistant
+# X-Knob & 1.28" Round Touch Panel for Home Assistant
 
-基于 **ESPHome + LVGL 9.6 + 纯 ESP-IDF FOC 无刷电机力反馈** 打造的通用 [X-Knob](https://github.com/SmallPond/X-Knob) 智能家居旋钮固件，以及配套的 **Home Assistant 自定义集成（`ha_round_panel`）**。
+基于 **ESPHome + LVGL 9.6** 打造的极简工业风智能家居圆屏控制方案，一套通用 **Home Assistant 自定义集成（`ha_round_panel`）** 同时支持两款 1.28 寸 240×240 圆形硬件：
 
-**一套通用固件 + 向导式 HA 集成**：固件本身不写死任何房间或实体，刷入后通过手机热点配网或串口配网接入局域网，在 Home Assistant UI 中按房间勾选设备并可自定义旋钮显示短名，保存后 1 秒热更新到旋钮，开箱即用。
+1. **[X-Knob / Super Dial（ESP32-S3 无刷电机力反馈旋钮）](firmware/)** —— 纯 ESP-IDF FOC 1000Hz 闭环力反馈 + 3,755 国标一级常用字库（`8MB` 分区）。
+2. **[ESP32-2424S012C（ESP32-C3 1.28 寸圆形触摸屏）](firmware-touch/)** —— 原生触控手势（1:1 跟手列表拖动、全屏左右滑切子页、最底边上滑返回、平滑滑动动画）+ 2,000 常用字库（`4MB` 双 OTA 分区）。
+
+**一套通用固件 + 向导式 HA 集成**：固件本身不写死任何房间或实体，刷入后通过手机热点或串口配网接入局域网，每台自动附带 MAC 后缀零冲突共存，在 Home Assistant UI 中按房间勾选设备并可自定义旋钮显示短名，保存后 1 秒热更新上屏，开箱即用。
 
 ---
 
@@ -62,6 +65,13 @@
 | **风扇 / 新风 / 净化器** | 按实体步进调速（`0%` 关机） | 开 / 关切换（预设页确认预设） | 若支持 `preset_modes` 则切换预设页 | 返回上级列表 |
 | **设备设置（纯图标）** | 循环切换：重启 / 同步 / 关机 | 执行对应操作（关机后按压旋钮开机） | — | 返回待机时钟 |
 
+### 触摸屏版（`ESP32-2424S012C`）手势一览
+- **待机时钟**：轻点唤醒进入一级分类；长按 `0.75s` 进入设置（重启 / 同步 / 息屏休眠）。
+- **一级分类 & 设置**：左右滑切大图标（带左右滑动动画），轻点进入/执行。
+- **二级列表**：1:1 实时跟手上下拖动（有边界不循环 + 首尾橡皮筋回弹），轻点正中项确认/触发，轻点上下项步进。
+- **控制页**：全屏上下拖动调节亮度 / 色温 / 窗帘 / 百叶帘 / 空调温度 / 湿度 / 风速（松手等 `200ms` 精准下发）；全屏任意位置**左右滑**切换子模式（亮度 ↔ 色温 ↔ RGB、百叶帘升降 ↔ 倾角、空调**左滑调模式/开关、右滑调风速**、除湿机/风扇左滑选预设）；RGB 页轻点或沿外圈彩虹环滑动选色；单击中心开关灯/停窗帘。
+- **全局返回**：所有非时钟页**从最底边（`y >= 205`）向上滑**返回上一级。
+
 ---
 
 ## 硬件规格与引脚映射
@@ -96,15 +106,22 @@
 ### 2. 刷入 X-Knob 固件
 
 #### 方式 A：下载预编译固件直刷（免环境、最简单，推荐）
-直接前往本仓库 [**Releases 页面**](https://github.com/casatift/X-knob-for-homeassistant/releases/latest) 下载预编译通用固件（不含任何个人 Wi-Fi 信息，支持同一份固件刷多台零冲突，刷完自动配网）：
-- **`x-knob-v1.2.1-factory.bin`**：首次 USB 直刷完整镜像（`8MB` 分区表 + 3,755 常用字库，烧录地址 `0x0`）；
-- **`x-knob-v1.2.1-ota.bin`**：已是 `v1.2.0+` 分区时的 Web 页面 / OTA 升级包。
+直接前往本仓库 [**Releases 页面**](https://github.com/casatift/X-knob-for-homeassistant/releases/latest) 按你的硬件下载对应预编译通用固件（不含任何个人 Wi-Fi 信息，支持多台零冲突，刷完自动配网）：
+
+| 硬件型号 | USB 首次直刷完整镜像（地址 `0x0`） | Web / OTA 升级包 |
+| --- | --- | --- |
+| **X-Knob（ESP32-S3 旋钮）** | `x-knob-v1.3.0-factory.bin`（`8MB` 分区 + 3,755 字） | `x-knob-v1.3.0-ota.bin` |
+| **ESP32-2424S012C（ESP32-C3 触摸圆屏）** | `round-panel-touch-v1.3.0-factory.bin`（`4MB` 双 OTA + 2,000 字） | `round-panel-touch-v1.3.0-ota.bin` |
 
 **USB 首次刷入方法（任选其一）：**
-1. **浏览器一键刷机（推荐）**：用 Chrome / Edge 打开 [ESPHome Web](https://web.esphome.io/) 或 [Espressif ESP Launchpad](https://espressif.github.io/esptool-js/)，USB-C 连接 X-Knob → 选择对应 COM 口 → 偏移地址填 `0x0` → 选择 `x-knob-v1.2.1-factory.bin` 刷入即可。
+1. **浏览器一键刷机（推荐）**：用 Chrome / Edge 打开 [ESPHome Web](https://web.esphome.io/) 或 [Espressif ESP Launchpad](https://espressif.github.io/esptool-js/)，USB-C 连接设备 → 选择对应 COM 口 → 偏移地址填 `0x0` → 选择对应的 `*-factory.bin` 刷入即可。
 2. **命令行 `esptool` 刷入**：
    ```bash
-   esptool --chip esp32s3 --port COM4 --baud 460800 write_flash 0x0 x-knob-v1.2.1-factory.bin
+   # X-Knob (ESP32-S3)
+   esptool --chip esp32s3 --port COM4 --baud 460800 write_flash 0x0 x-knob-v1.3.0-factory.bin
+
+   # ESP32-2424S012C 圆形触摸屏 (ESP32-C3)
+   esptool --chip esp32c3 --port COM5 --baud 460800 write_flash 0x0 round-panel-touch-v1.3.0-factory.bin
    ```
 
 ---
@@ -148,8 +165,8 @@ esphome run firmware/x-knob.yaml
 ### 3. 配网与接入 Home Assistant
 
 1. **首次配网**：刷机后若无已保存 Wi-Fi，15 秒后自动开启热点 **`X-Knob 旋钮-Setup`**，手机连入完成配网（也支持 Improv Serial 串口配网）。
-2. **添加 ESPHome 设备**：Home Assistant 自动发现 `X-Knob 旋钮`（或手动添加 ESPHome 集成输入旋钮 IP）。
-3. **向导式配置房间与设备**：在「设置 → 设备与服务 → 添加集成」中搜索 **`X-Knob / HA Round Panel`**，填设备名（默认 `x-knob`），进入「配置」按房间勾选场景、照明、窗帘与环境设备，并可在 **「自定义实体显示名」** 中随时修改旋钮上显示的短名。
+2. **添加 ESPHome 设备并开启控制权限（重要！）**：Home Assistant 自动发现 `x-knob-xxxxxx` / `round-panel-xxxxxx` 后点击添加；随后进入该 ESPHome 设备的 **「配置（Configure）」**，**务必勾选「允许设备执行 Home Assistant 操作（Allow the device to perform Home Assistant actions）」**，否则只能显示状态、无法反控设备！
+3. **向导式配置房间与设备**：在「设置 → 设备与服务 → 添加集成」中搜索 **`HA Round Panel`**，在下拉框直接选中在线设备，进入「配置」按房间勾选场景、照明、窗帘与环境设备，并可在 **「自定义实体显示名」** 中随时修改屏幕上显示的短名。
 4. **更换 Wi-Fi / 迁移 HA**：带到新环境通电等待 15 秒弹出热点重新配网即可，无需重刷固件；连网后可访问 **`http://<旋钮IP>/`** 打开离线 Web 控制台。
 
 ---
