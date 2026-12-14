@@ -9,7 +9,7 @@ import sys
 import types
 import unittest
 
-COMP_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "ha_round_panel"
+COMP_DIR = Path(r"P:\ha-round-panel\custom_components\ha_round_panel")
 
 # Provide lightweight stub for homeassistant.helpers.event so bridge.py can be imported standalone
 ha_mod = types.ModuleType("homeassistant")
@@ -46,6 +46,7 @@ from ha_round_panel.const import (  # noqa: E402
     CTRL_COVER,
     CTRL_DIMMER_CT,
     CTRL_FAN,
+    CTRL_HUMIDIFIER,
     CTRL_SCENE,
     CTRL_TOGGLE,
     EVENT_PANEL,
@@ -168,6 +169,28 @@ class TestRoundPanelBridge(unittest.TestCase):
         self.assertEqual(fan["ctrl_type"], CTRL_FAN)
         self.assertEqual(fan["icon"], "fresh_air")
         self.assertEqual(fan["value"], 40)
+
+        dehum = classify_entity_state(
+            "humidifier.xiaomi_13l",
+            "off",
+            {
+                "friendly_name": "米家智能除湿机 13L",
+                "device_class": "dehumidifier",
+                "min_humidity": 30,
+                "max_humidity": 70,
+                "humidity": 60,
+                "current_humidity": 64,
+                "mode": "sleep",
+                "available_modes": ["智能模式", "sleep", "干衣模式"],
+            },
+            "工作室",
+        )
+        self.assertEqual(dehum["ctrl_type"], CTRL_HUMIDIFIER)
+        self.assertEqual(dehum["icon"], "dehumidifier")
+        self.assertEqual(dehum["value"], 60)
+        self.assertEqual(dehum["aux_value"], 64)
+        self.assertEqual(dehum["mode_text"], "30,70|sleep|智能模式,sleep,干衣模式")
+        self.assertFalse(dehum["is_on"])
 
         sw = classify_entity_state("switch.study_plug", "off", {"friendly_name": "书房插座"}, "书房")
         self.assertEqual(sw["ctrl_type"], CTRL_TOGGLE)

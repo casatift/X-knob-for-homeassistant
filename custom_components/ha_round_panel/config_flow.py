@@ -36,6 +36,39 @@ from .const import (
 )
 
 
+def _discover_esphome_panel_devices(hass: Any) -> list[str]:
+    """Auto-discover online X-Knob / Round Panel ESPHome devices by their set_clock_meta service."""
+    suffix = "_set_clock_meta"
+    found: set[str] = set()
+    try:
+        esphome_svcs = hass.services.async_services().get("esphome", {})
+        for svc_name in esphome_svcs:
+            if isinstance(svc_name, str) and svc_name.endswith(suffix):
+                prefix = svc_name[: -len(suffix)]
+                if prefix:
+                    found.add(prefix.replace("_", "-"))
+    except Exception:
+        pass
+    return sorted(found)
+
+
+def _device_name_selector(hass: Any, current_val: str | None = None) -> tuple[str, selector.SelectSelector]:
+    """Build a dropdown selector of discovered X-Knobs while allowing manual entry."""
+    discovered = _discover_esphome_panel_devices(hass)
+    default_val = (current_val or "").strip() or (discovered[0] if discovered else DEFAULT_DEVICE_NAME)
+    opts_list: list[str] = list(discovered)
+    if default_val and default_val not in opts_list:
+        opts_list.insert(0, default_val)
+    sel = selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=opts_list,
+            mode=selector.SelectSelectorMode.DROPDOWN,
+            custom_value=True,
+        )
+    )
+    return default_val, sel
+
+
 def _room_entities_schema(defaults: dict[str, Any]) -> vol.Schema:
     return vol.Schema(
         {
@@ -90,10 +123,11 @@ class HARoundPanelConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
             return self.async_create_entry(title=title, data=data)
 
+        default_dev, dev_selector = _device_name_selector(self.hass)
         schema = vol.Schema(
             {
                 vol.Required("title", default="工作室圆屏"): selector.TextSelector(),
-                vol.Required(CONF_DEVICE_NAME, default=DEFAULT_DEVICE_NAME): selector.TextSelector(),
+                vol.Required(CONF_DEVICE_NAME, default=default_dev): dev_selector,
                 vol.Optional(CONF_CLOCK_SENSORS, default=[]): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain=["sensor"], multiple=True)
                 ),
@@ -306,11 +340,11 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
             self._merged[CONF_BRIGHTNESS] = int(user_input[CONF_BRIGHTNESS])
             return self._save_options()
 
+        cur_dev = self._merged.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)
+        default_dev, dev_selector = _device_name_selector(self.hass, cur_dev)
         schema = vol.Schema(
             {
-                vol.Required(
-                    CONF_DEVICE_NAME, default=self._merged.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)
-                ): selector.TextSelector(),
+                vol.Required(CONF_DEVICE_NAME, default=default_dev): dev_selector,
                 vol.Optional(
                     CONF_CLOCK_SENSORS, default=self._merged.get(CONF_CLOCK_SENSORS, [])
                 ): selector.EntitySelector(

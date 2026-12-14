@@ -56,6 +56,7 @@ enum HapticPreset : int {
   HAPTIC_CLIMATE_TEMP = 5,    // 15-step (16..30 C by 1 C) thermostat detents with endstops
   HAPTIC_COLOR_TEMP = 6,      // Dynamic entity Kelvin range (e.g. 2700..6500K or 2000..9000K) by 50K
   HAPTIC_RGB_HUE = 7,         // Infinite 360-deg circular hue wheel (5 deg/step)
+  HAPTIC_LIST_BOUNDED = 8,    // Bounded coarse detents with hard endstops at first & last item
 };
 
 class XKnobMotor {
@@ -232,6 +233,19 @@ class XKnobMotor {
         c.tick_strength = 1.6f;
         c.tick_ms = 4;
         break;
+      case HAPTIC_LIST_BOUNDED: {
+        // Non-circular bounded list with crisp 24-deg detents and hard endstops at first & last item
+        int32_t steps = std::max<int32_t>(1, num_positions);
+        c.num_positions = steps;
+        c.position = std::clamp<int32_t>(init_pos, 0, steps - 1);
+        c.position_width_rad = 24.0f * kPi / 180.0f;
+        c.detent_strength = 2.0f;
+        c.endstop_strength = 7.0f;
+        c.snap_point = 1.05f;
+        c.tick_strength = 2.2f;
+        c.tick_ms = 5;
+        break;
+      }
     }
     set_config(c);
   }

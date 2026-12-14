@@ -25,6 +25,7 @@ from .const import (
     CTRL_DIMMER_CT_RGB,
     CTRL_DIMMER_RGB,
     CTRL_FAN,
+    CTRL_HUMIDIFIER,
     CTRL_SCENE,
     CTRL_TOGGLE,
     DEFAULT_BRIGHTNESS,
@@ -204,14 +205,14 @@ def classify_entity_state(
             "mode_text": HVAC_MODE_ZH.get(st, "运行" if is_on else "关闭"),
         }
 
-    if domain in ("fan", "humidifier"):
+    if domain == "fan":
         is_on = st == "on"
-        pct = attrs.get("percentage") if domain == "fan" else attrs.get("humidity")
+        pct = attrs.get("percentage")
         val = max(0, min(100, int(round(float(pct))))) if pct is not None else (100 if is_on else 0)
         raw_step = attrs.get("percentage_step")
         step_int = max(1, min(50, int(round(float(raw_step))))) if raw_step is not None else 1
-        presets = list(attrs.get("preset_modes") or attrs.get("available_modes") or [])
-        cur_preset = str(attrs.get("preset_mode") or attrs.get("mode") or "")
+        presets = list(attrs.get("preset_modes") or [])
+        cur_preset = str(attrs.get("preset_mode") or "")
         preset_csv = ",".join(str(p) for p in presets[:6])
         mode_payload = f"{cur_preset}|{preset_csv}" if preset_csv else ("开启" if is_on else "关闭")
         icon = "fresh_air" if any(k in short_name for k in ("新风", "净化", "空气")) else "fan"
@@ -223,6 +224,34 @@ def classify_entity_state(
             "is_on": is_on,
             "value": val,
             "aux_value": step_int,
+            "mode_text": mode_payload,
+        }
+
+    if domain == "humidifier":
+        is_on = st == "on"
+        min_h = max(0, min(95, int(round(float(attrs.get("min_humidity") or 30)))))
+        max_h = max(min_h + 1, min(100, int(round(float(attrs.get("max_humidity") or 80)))))
+        raw_tgt = attrs.get("humidity")
+        tgt_h = (
+            max(min_h, min(max_h, int(round(float(raw_tgt)))))
+            if raw_tgt is not None
+            else (min_h + max_h) // 2
+        )
+        raw_cur = attrs.get("current_humidity")
+        cur_h = max(0, min(100, int(round(float(raw_cur))))) if raw_cur is not None else 0
+        modes = [str(m) for m in (attrs.get("available_modes") or [])][:6]
+        cur_mode = str(attrs.get("mode") or "")
+        mode_payload = f"{min_h},{max_h}|{cur_mode}|{','.join(modes)}"
+        dev_cls = str(attrs.get("device_class") or "").lower()
+        icon = "dehumidifier" if (dev_cls == "dehumidifier" or "除湿" in short_name) else "humidifier"
+        return {
+            "item_id": entity_id,
+            "name": short_name,
+            "icon": icon,
+            "ctrl_type": CTRL_HUMIDIFIER,
+            "is_on": is_on,
+            "value": tgt_h,
+            "aux_value": cur_h,
             "mode_text": mode_payload,
         }
 
@@ -582,12 +611,16 @@ class RoundPanelBridge:
                         "fan", "set_percentage", {"entity_id": item_id, "percentage": max(1, min(100, val))}
                     )
             elif domain == "humidifier":
-                if val <= 0:
-                    await self.hass.services.async_call("humidifier", "turn_off", {"entity_id": item_id})
-                else:
-                    await self.hass.services.async_call(
-                        "humidifier", "set_humidity", {"entity_id": item_id, "humidity": max(1, min(100, val))}
-                    )
+                st = self.hass.states.get(item_id)
+                attrs = st.attributes if st else {}
+                min_h = max(0, min(95, int(round(float(attrs.get("min_humidity") or 30)))))
+                max_h = max(min_h + 1, min(100, int(round(float(attrs.get("max_humidity") or 80)))))
+                clamped = max(min_h, min(max_h, val))
+                if st and (st.state or "").lower() == "off":
+                    await self.hass.services.async_call("humidifier", "turn_on", {"entity_id": item_id})
+                await self.hass.services.async_call(
+                    "humidifier", "set_humidity", {"entity_id": item_id, "humidity": clamped}
+                )
             return
 
         if action == "fan_preset" and domain in ("fan", "humidifier"):
@@ -597,6 +630,9 @@ class RoundPanelBridge:
                         "fan", "set_preset_mode", {"entity_id": item_id, "preset_mode": raw_val}
                     )
                 else:
+                    st = self.hass.states.get(item_id)
+                    if st and (st.state or "").lower() == "off":
+                        await self.hass.services.async_call("humidifier", "turn_on", {"entity_id": item_id})
                     await self.hass.services.async_call(
                         "humidifier", "set_mode", {"entity_id": item_id, "mode": raw_val}
                     )

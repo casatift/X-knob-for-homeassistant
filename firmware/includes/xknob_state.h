@@ -43,6 +43,7 @@ enum CtrlType : int {
   CTRL_DIMMER_RGB = 7,
   CTRL_DIMMER_CT_RGB = 8,
   CTRL_COVER_TILT = 9,
+  CTRL_HUMIDIFIER = 10,
 };
 
 enum LightSubmode : int {
@@ -83,6 +84,8 @@ struct PanelItem {
   int ct_max_k = 6500;
   int hue = 30;        // RGB Hue 0..359
   int fan_step = 1;    // Fan percentage_step (1..50, e.g. 1% stepless or 33%/25% discrete)
+  int hum_min = 30;    // Humidifier/Dehumidifier min target humidity %
+  int hum_max = 80;    // Humidifier/Dehumidifier max target humidity %
   std::string fan_preset;
   std::vector<std::string> fan_presets;
   std::string mode_text;
@@ -198,6 +201,34 @@ struct KnobState {
           if (!p.empty()) it.fan_presets.push_back(p);
           if (comma == std::string::npos) break;
           s = comma + 1;
+        }
+      }
+      return;
+    }
+    if (it.ctrl_type == CTRL_HUMIDIFIER) {
+      // Format: "min_h,max_h|cur_mode|mode1,mode2,..."
+      it.fan_presets.clear();
+      it.fan_preset.clear();
+      size_t bar1 = mode_text.find('|');
+      std::string rng = (bar1 == std::string::npos) ? mode_text : mode_text.substr(0, bar1);
+      int a = 30, b = 80;
+      if (sscanf(rng.c_str(), "%d,%d", &a, &b) == 2 && a >= 0 && b <= 100 && b > a) {
+        it.hum_min = a;
+        it.hum_max = b;
+      }
+      if (bar1 != std::string::npos) {
+        size_t bar2 = mode_text.find('|', bar1 + 1);
+        if (bar2 != std::string::npos) {
+          it.fan_preset = mode_text.substr(bar1 + 1, bar2 - bar1 - 1);
+          std::string rest = mode_text.substr(bar2 + 1);
+          size_t s = 0;
+          while (s <= rest.size()) {
+            size_t comma = rest.find(',', s);
+            std::string p = (comma == std::string::npos) ? rest.substr(s) : rest.substr(s, comma - s);
+            if (!p.empty()) it.fan_presets.push_back(p);
+            if (comma == std::string::npos) break;
+            s = comma + 1;
+          }
         }
       }
     }
@@ -425,11 +456,11 @@ struct KnobState {
       if (current_row == 0) {
         room_preview_idx = std::clamp(room_index, 0, std::max(0, room_count - 1));
         last_room_motor_pos = room_preview_idx;
-        xknob::g_motor.set_preset(xknob::HAPTIC_MENU_DETENTS, std::max(1, room_count), room_preview_idx);
+        xknob::g_motor.set_preset(xknob::HAPTIC_LIST_BOUNDED, std::max(1, room_count), room_preview_idx);
       } else {
         int cnt = std::max(1, item_counts[current_row - 1]);
         int idx = std::clamp(row_item_idx[current_row], 0, cnt - 1);
-        xknob::g_motor.set_preset(xknob::HAPTIC_MENU_DETENTS, cnt, idx);
+        xknob::g_motor.set_preset(xknob::HAPTIC_LIST_BOUNDED, cnt, idx);
       }
       return;
     }
@@ -482,6 +513,19 @@ struct KnobState {
         }
         break;
       }
+      case CTRL_HUMIDIFIER: {
+        if (fan_preset_mode && !it->fan_presets.empty()) {
+          int n = (int)it->fan_presets.size();
+          xknob::g_motor.set_preset(xknob::HAPTIC_MENU_DETENTS, n, std::clamp(fan_preset_cursor, 0, n - 1));
+        } else {
+          int mn = std::clamp(it->hum_min, 0, 95);
+          int mx = std::clamp(it->hum_max, mn + 1, 100);
+          int steps = mx - mn + 1;
+          int pos = std::clamp(it->value - mn, 0, steps - 1);
+          xknob::g_motor.set_preset(xknob::HAPTIC_COLOR_TEMP, steps, pos);
+        }
+        break;
+      }
       case CTRL_COVER:
       case CTRL_COVER_TILT: {
         int step = std::clamp((it->ctrl_type == CTRL_COVER_TILT && cover_tilt_mode) ? it->aux_value : it->value, 0, 100);
@@ -507,6 +551,20 @@ struct KnobState {
         xknob::g_motor.set_preset(xknob::HAPTIC_IDLE_FREE, 0, 0);
         break;
     }
+  }
+
+  static const char *format_preset_label(const std::string &raw) {
+    if (raw == "sleep" || raw == "Sleep") return "睡眠";
+    if (raw == "auto" || raw == "Auto") return "自动";
+    if (raw == "normal" || raw == "Normal") return "标准";
+    if (raw == "favorite" || raw == "Favorite") return "最爱";
+    if (raw == "silent" || raw == "Silent" || raw == "quiet") return "静音";
+    if (raw == "dry" || raw == "clothes" || raw == "drying") return "干衣";
+    if (raw == "boost" || raw == "turbo" || raw == "strong") return "强力";
+    if (raw == "high" || raw == "High") return "高档";
+    if (raw == "medium" || raw == "Medium") return "中档";
+    if (raw == "low" || raw == "Low") return "低档";
+    return raw.c_str();
   }
 
   static const char *cat_name(int row) {
