@@ -33,7 +33,7 @@ static constexpr int PIN_ON_OFF = 18;
 static constexpr bool kInvertRotation = true;  // Matches -DXK_INVERT_ROTATION=1
 static constexpr int kPolePairs = 7;
 static constexpr float kVoltageSupply = 5.0f;
-static constexpr float kVoltageLimit = 4.8f;
+static constexpr float kVoltageLimit = 2.8f;  // Battery-safe stall limit (prevents LiPo/5V boost brownout)
 
 struct HapticConfig {
   int32_t num_positions = 0;            // <=0 means unbounded
@@ -170,44 +170,44 @@ class XKnobMotor {
         c.num_positions = 2;
         c.position = std::clamp<int32_t>(init_pos, 0, 1);
         c.position_width_rad = 60.0f * kPi / 180.0f;
-        c.detent_strength = 2.8f;
-        c.endstop_strength = 7.0f;
+        c.detent_strength = 2.4f;
+        c.endstop_strength = 4.5f;
         c.snap_point = 0.55f;
-        c.tick_strength = 3.6f;
-        c.tick_ms = 12;
+        c.tick_strength = 2.4f;
+        c.tick_ms = 10;
         break;
       case HAPTIC_FINE_DIMMER:
-        // 0..100% by 1%: light crisp camera-dial micro-ticks + hard wall at 0% & 100%
+        // 0..100% by 1%: light crisp camera-dial micro-ticks + battery-safe wall at 0% & 100%
         c.num_positions = 101;
         c.position = std::clamp<int32_t>(init_pos, 0, 100);
         c.position_width_rad = 3.0f * kPi / 180.0f;
         c.detent_strength = 1.6f;
-        c.endstop_strength = 7.0f;
+        c.endstop_strength = 4.5f;
         c.snap_point = 1.05f;
-        c.tick_strength = 2.0f;
+        c.tick_strength = 1.8f;
         c.tick_ms = 4;
         break;
       case HAPTIC_COVER_STEPS:
-        // 0..100% by 1%: light crisp micro-ticks + hard wall at 0% & 100%
+        // 0..100% by 1%: light crisp micro-ticks + battery-safe wall at 0% & 100%
         c.num_positions = 101;
         c.position = std::clamp<int32_t>(init_pos, 0, 100);
         c.position_width_rad = 3.0f * kPi / 180.0f;
         c.detent_strength = 1.6f;
-        c.endstop_strength = 7.0f;
+        c.endstop_strength = 4.5f;
         c.snap_point = 1.05f;
-        c.tick_strength = 2.0f;
+        c.tick_strength = 1.8f;
         c.tick_ms = 4;
         break;
       case HAPTIC_CLIMATE_TEMP: {
-        // Discrete thermostat / multi-speed fan clicks + hard endstops
+        // Discrete thermostat / multi-speed fan clicks + battery-safe endstops
         int32_t steps = std::clamp<int32_t>(num_positions > 0 ? num_positions : 15, 2, 40);
         c.num_positions = steps;
         c.position = std::clamp<int32_t>(init_pos, 0, steps - 1);
         c.position_width_rad = (steps <= 6 ? 24.0f : 12.0f) * kPi / 180.0f;
         c.detent_strength = 2.0f;
-        c.endstop_strength = 7.0f;
+        c.endstop_strength = 4.5f;
         c.snap_point = 1.05f;
-        c.tick_strength = 2.2f;
+        c.tick_strength = 2.0f;
         c.tick_ms = 5;
         break;
       }
@@ -217,9 +217,9 @@ class XKnobMotor {
         c.position = std::clamp<int32_t>(init_pos, 0, steps - 1);
         c.position_width_rad = (steps > 100 ? 2.5f : 3.5f) * kPi / 180.0f;
         c.detent_strength = 1.8f;
-        c.endstop_strength = 7.0f;
+        c.endstop_strength = 4.5f;
         c.snap_point = 1.05f;
-        c.tick_strength = 2.0f;
+        c.tick_strength = 1.8f;
         c.tick_ms = 4;
         break;
       }
@@ -230,19 +230,19 @@ class XKnobMotor {
         c.detent_strength = 1.2f;
         c.endstop_strength = 0.0f;
         c.snap_point = 1.05f;
-        c.tick_strength = 1.6f;
+        c.tick_strength = 1.5f;
         c.tick_ms = 4;
         break;
       case HAPTIC_LIST_BOUNDED: {
-        // Non-circular bounded list with crisp 24-deg detents and hard endstops at first & last item
+        // Non-circular bounded list with crisp 24-deg detents and battery-safe endstops
         int32_t steps = std::max<int32_t>(1, num_positions);
         c.num_positions = steps;
         c.position = std::clamp<int32_t>(init_pos, 0, steps - 1);
         c.position_width_rad = 24.0f * kPi / 180.0f;
         c.detent_strength = 2.0f;
-        c.endstop_strength = 7.0f;
+        c.endstop_strength = 4.5f;
         c.snap_point = 1.05f;
-        c.tick_strength = 2.2f;
+        c.tick_strength = 2.0f;
         c.tick_ms = 5;
         break;
       }
@@ -594,9 +594,9 @@ class XKnobMotor {
           (!out_of_bounds && cfg_.detent_strength <= 0.001f)) {
         disable_pwm();
       } else {
-        float kp = out_of_bounds ? (cfg_.endstop_strength * 4.5f) : (cfg_.detent_strength * 3.8f);
-        float kd = out_of_bounds ? 0.06f : 0.015f;
-        float limit = out_of_bounds ? kVoltageLimit : 3.2f;
+        float kp = out_of_bounds ? (cfg_.endstop_strength * 3.8f) : (cfg_.detent_strength * 3.8f);
+        float kd = out_of_bounds ? 0.05f : 0.015f;
+        float limit = out_of_bounds ? kVoltageLimit : 2.2f;
         float err = out_of_bounds ? (-angle_to_center) : (-angle_to_center + dz);
         float mech_vel = sensor_dir_ * shaft_velocity_;
         float signed_vel = kInvertRotation ? -mech_vel : mech_vel;

@@ -35,7 +35,7 @@
 
 - **纯 ESP-IDF FOC 无刷电机力反馈（Core 1 1000 Hz 独立闭环）**
   - 3-PWM SpaceVectorPWM + MT6701 SPI3 磁编码器闭环控制；开机自动等待按键松开及电源稳定后校准电角度，并校验实际转角防止误校准狂转。
-  - 针对不同设备自动切换 8 种手感（无限循环菜单刻度、`1%` 细密微刻度 + `4.8V` 硬限位墙、动态色温刻度、`1°C` 空调刻度、60° 双稳态拨动开关、360° 丝滑色相环、零位移按压微震动确认）。
+  - 针对不同设备自动切换 8 种手感（无限循环菜单刻度、有边界列表硬限位、`1%` 细密微刻度 + 电池安全 `2.8V` 硬限位墙、动态色温刻度、`1°C` 空调刻度、60° 双稳态拨动开关、360° 丝滑色相环、零位移按压微震动确认）。
   - **防抖下发**：旋转停止 `450ms` 后才向 HA 发送最终值，详情页停留期间屏蔽 HA 中间态回弹，调节丝滑跟手。
 
 - **Home Assistant 向导式集成（`ha_round_panel`）**
@@ -97,14 +97,14 @@
 
 #### 方式 A：下载预编译固件直刷（免环境、最简单，推荐）
 直接前往本仓库 [**Releases 页面**](https://github.com/casatift/X-knob-for-homeassistant/releases/latest) 下载预编译通用固件（不含任何个人 Wi-Fi 信息，支持同一份固件刷多台零冲突，刷完自动配网）：
-- **`x-knob-v1.2.0-factory.bin`**：首次 USB 直刷完整镜像（`8MB` 分区表 + 3,755 常用字库，烧录地址 `0x0`）；
-- **`x-knob-v1.2.0-ota.bin`**：已是 `v1.2.0+` 分区时的 Web 页面 / OTA 升级包。
+- **`x-knob-v1.2.1-factory.bin`**：首次 USB 直刷完整镜像（`8MB` 分区表 + 3,755 常用字库，烧录地址 `0x0`）；
+- **`x-knob-v1.2.1-ota.bin`**：已是 `v1.2.0+` 分区时的 Web 页面 / OTA 升级包。
 
 **USB 首次刷入方法（任选其一）：**
-1. **浏览器一键刷机（推荐）**：用 Chrome / Edge 打开 [ESPHome Web](https://web.esphome.io/) 或 [Espressif ESP Launchpad](https://espressif.github.io/esptool-js/)，USB-C 连接 X-Knob → 选择对应 COM 口 → 偏移地址填 `0x0` → 选择 `x-knob-v1.2.0-factory.bin` 刷入即可。
+1. **浏览器一键刷机（推荐）**：用 Chrome / Edge 打开 [ESPHome Web](https://web.esphome.io/) 或 [Espressif ESP Launchpad](https://espressif.github.io/esptool-js/)，USB-C 连接 X-Knob → 选择对应 COM 口 → 偏移地址填 `0x0` → 选择 `x-knob-v1.2.1-factory.bin` 刷入即可。
 2. **命令行 `esptool` 刷入**：
    ```bash
-   esptool --chip esp32s3 --port COM4 --baud 460800 write_flash 0x0 x-knob-v1.2.0-factory.bin
+   esptool --chip esp32s3 --port COM4 --baud 460800 write_flash 0x0 x-knob-v1.2.1-factory.bin
    ```
 
 ---
