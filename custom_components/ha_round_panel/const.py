@@ -12,6 +12,7 @@ CONF_SLEEP_TIMEOUT = "sleep_timeout_s"
 CONF_BRIGHTNESS = "brightness_pct"
 CONF_ROOMS = "rooms"
 CONF_NAME_OVERRIDES = "name_overrides"
+CONF_PRESENCE_COOLDOWN = "presence_cooldown_s"
 
 ROOM_ID = "id"
 ROOM_NAME = "name"
@@ -20,11 +21,14 @@ ROOM_SCENES = "scenes"
 ROOM_LIGHTS = "lights"
 ROOM_COVERS = "covers"
 ROOM_AIR = "air"
+ROOM_PRESENCE = "presence"
+ROOM_DEFAULT_ENTITY = "default_entity"
 
 DEFAULT_DEVICE_NAME = "x-knob"
 DEFAULT_IDLE_TIMEOUT = 20
 DEFAULT_SLEEP_TIMEOUT = 60
 DEFAULT_BRIGHTNESS = 85
+DEFAULT_PRESENCE_COOLDOWN = 60
 
 # Category indices (must match firmware/includes/round_panel_state.h)
 CAT_SCENES = 1

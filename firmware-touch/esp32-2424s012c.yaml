@@ -9,15 +9,20 @@ esphome:
   includes:
     - includes/round_panel_state.h
     - includes/round_panel_anim.h
+    - includes/multi_wifi.h
   on_boot:
-    priority: -100
-    then:
-      - lambda: |-
-          ha_round_panel::g_panel.last_activity_ms = millis();
-      - light.turn_on:
-          id: display_backlight
-          brightness: 85%
-      - script.execute: refresh_clock_ui
+    - priority: 200
+      then:
+        - lambda: |-
+            ha_multi_wifi::g_multi_wifi.on_boot();
+    - priority: -100
+      then:
+        - lambda: |-
+            ha_round_panel::g_panel.last_activity_ms = millis();
+        - light.turn_on:
+            id: display_backlight
+            brightness: 85%
+        - script.execute: refresh_clock_ui
 
 esp32:
   board: esp32-c3-devkitm-1
@@ -33,6 +38,13 @@ wifi:
   ap:
     ssid: "${friendly_name}-Setup"
     ap_timeout: 15s
+  on_connect:
+    - lambda: |-
+        ha_multi_wifi::g_multi_wifi.on_connected();
+        id(saved_wifis_sensor).publish_state(ha_multi_wifi::g_multi_wifi.list_csv());
+  on_disconnect:
+    - lambda: |-
+        ha_multi_wifi::g_multi_wifi.on_disconnected();
 
 captive_portal:
 
@@ -49,16 +61,51 @@ time:
         then:
           - script.execute: refresh_clock_ui
 
+text_sensor:
+  - platform: template
+    id: saved_wifis_sensor
+    name: "Saved Wi-Fi List"
+    entity_category: diagnostic
+
 # ---------------- Generic Protocol (ha_round_panel) ----------------
 api:
   on_client_connected:
     - delay: 1s
+    - lambda: |-
+        id(saved_wifis_sensor).publish_state(ha_multi_wifi::g_multi_wifi.list_csv());
     - script.execute:
         id: emit_panel_event
         action_name: "sync_request"
         item_id_val: ""
         extra_val: ""
   actions:
+    - action: add_wifi
+      variables:
+        ssid: string
+        password: string
+      then:
+        - lambda: |-
+            if (ha_multi_wifi::g_multi_wifi.upsert(ssid.c_str(), password.c_str())) {
+              ha_multi_wifi::g_multi_wifi.dirty_for_disconnect = true;
+            }
+            id(saved_wifis_sensor).publish_state(ha_multi_wifi::g_multi_wifi.list_csv());
+
+    - action: remove_wifi
+      variables:
+        ssid: string
+      then:
+        - lambda: |-
+            if (ha_multi_wifi::g_multi_wifi.remove(ssid.c_str())) {
+              ha_multi_wifi::g_multi_wifi.dirty_for_disconnect = true;
+            }
+            id(saved_wifis_sensor).publish_state(ha_multi_wifi::g_multi_wifi.list_csv());
+
+    - action: clear_saved_wifis
+      then:
+        - lambda: |-
+            ha_multi_wifi::g_multi_wifi.clear();
+            id(saved_wifis_sensor).publish_state(ha_multi_wifi::g_multi_wifi.list_csv());
+
     - action: set_clock_meta
       variables:
         line1: string
@@ -839,6 +886,14 @@ interval:
               lv_obj_set_pos(id(clock_sec_dot), sx, sy);
               lv_obj_remove_flag(id(clock_sec_dot), LV_OBJ_FLAG_HIDDEN);
             }
+            if (p.clock_line1.find('|') != std::string::npos) {
+              static uint32_t last_clock_page = 0xFFFFFFFF;
+              uint32_t cur_page = (millis() / 5000U) & 1U;
+              if (cur_page != last_clock_page) {
+                last_clock_page = cur_page;
+                lv_label_set_text(id(clock_meta_lbl), p.current_clock_line(millis()).c_str());
+              }
+            }
           }
           uint32_t elapsed_s = (millis() - p.last_activity_ms) / 1000;
           if (p.screen != ha_round_panel::SCR_CLOCK && elapsed_s >= (uint32_t)p.idle_timeout_s) {
@@ -866,7 +921,7 @@ font:
     id: font_din_20
     size: 20
     bpp: 4
-    glyphs: "0123456789.%°KC: AUTO"
+    glyphs: "0123456789.%°µμ³²/-+: ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
   - file: "assets/msyh.ttf"
     id: font_cn_26

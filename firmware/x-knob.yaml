@@ -9,18 +9,23 @@ esphome:
   includes:
     - includes/xknob_motor.h
     - includes/xknob_state.h
+    - includes/multi_wifi.h
   on_boot:
-    priority: -100
-    then:
-      - lambda: |-
-          xknob::g_motor.init();
-          xknob_ui::g_knob.last_activity_ms = millis();
-          xknob_ui::g_knob.apply_motor_haptics();
-          xknob::g_motor.shake(2.2f, 3, 1);
-      - light.turn_on:
-          id: display_backlight
-          brightness: 85%
-      - script.execute: refresh_clock_ui
+    - priority: 200
+      then:
+        - lambda: |-
+            ha_multi_wifi::g_multi_wifi.on_boot();
+    - priority: -100
+      then:
+        - lambda: |-
+            xknob::g_motor.init();
+            xknob_ui::g_knob.last_activity_ms = millis();
+            xknob_ui::g_knob.apply_motor_haptics();
+            xknob::g_motor.shake(2.2f, 3, 1);
+        - light.turn_on:
+            id: display_backlight
+            brightness: 85%
+        - script.execute: refresh_clock_ui
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -38,6 +43,13 @@ wifi:
   ap:
     ssid: "${friendly_name}-Setup"
     ap_timeout: 15s
+  on_connect:
+    - lambda: |-
+        ha_multi_wifi::g_multi_wifi.on_connected();
+        id(saved_wifis_sensor).publish_state(ha_multi_wifi::g_multi_wifi.list_csv());
+  on_disconnect:
+    - lambda: |-
+        ha_multi_wifi::g_multi_wifi.on_disconnected();
 
 captive_portal:
 
@@ -59,16 +71,51 @@ time:
         then:
           - script.execute: refresh_clock_ui
 
+text_sensor:
+  - platform: template
+    id: saved_wifis_sensor
+    name: "Saved Wi-Fi List"
+    entity_category: diagnostic
+
 # ---------------- Generic Protocol (ha_round_panel) ----------------
 api:
   on_client_connected:
     - delay: 1s
+    - lambda: |-
+        id(saved_wifis_sensor).publish_state(ha_multi_wifi::g_multi_wifi.list_csv());
     - script.execute:
         id: emit_panel_event
         action_name: "sync_request"
         item_id_val: ""
         extra_val: ""
   actions:
+    - action: add_wifi
+      variables:
+        ssid: string
+        password: string
+      then:
+        - lambda: |-
+            if (ha_multi_wifi::g_multi_wifi.upsert(ssid.c_str(), password.c_str())) {
+              ha_multi_wifi::g_multi_wifi.dirty_for_disconnect = true;
+            }
+            id(saved_wifis_sensor).publish_state(ha_multi_wifi::g_multi_wifi.list_csv());
+
+    - action: remove_wifi
+      variables:
+        ssid: string
+      then:
+        - lambda: |-
+            if (ha_multi_wifi::g_multi_wifi.remove(ssid.c_str())) {
+              ha_multi_wifi::g_multi_wifi.dirty_for_disconnect = true;
+            }
+            id(saved_wifis_sensor).publish_state(ha_multi_wifi::g_multi_wifi.list_csv());
+
+    - action: clear_saved_wifis
+      then:
+        - lambda: |-
+            ha_multi_wifi::g_multi_wifi.clear();
+            id(saved_wifis_sensor).publish_state(ha_multi_wifi::g_multi_wifi.list_csv());
+
     - action: set_clock_meta
       variables:
         line1: string
@@ -106,6 +153,14 @@ api:
       then:
         - lambda: |-
             xknob_ui::g_knob.begin_room(room_id, room_name, room_index, room_count);
+            xknob_ui::g_knob.default_item_id.clear();
+
+    - action: set_default_item
+      variables:
+        item_id: string
+      then:
+        - lambda: |-
+            xknob_ui::g_knob.default_item_id = item_id;
 
     - action: set_room_item
       variables:
@@ -325,7 +380,9 @@ binary_sensor:
               xknob::g_motor.shake(2.4f, 3, 1);
 
               if (k.screen == xknob_ui::SCR_CLOCK) {
-                k.screen = xknob_ui::SCR_CAT;
+                if (!k.enter_default_detail()) {
+                  k.screen = xknob_ui::SCR_CAT;
+                }
                 k.apply_motor_haptics();
                 id(refresh_active_screen).execute();
                 return;
@@ -495,6 +552,7 @@ interval:
             id(wake_screen).execute();
             k.screen = xknob_ui::SCR_CAT;
             k.apply_motor_haptics();
+            xknob::g_motor.shake(2.6f, 4, 1);
             id(refresh_active_screen).execute();
             return;
           }
@@ -508,6 +566,7 @@ interval:
             if (k.screen == xknob_ui::SCR_CLOCK) {
               k.screen = xknob_ui::SCR_CAT;
               k.apply_motor_haptics();
+              xknob::g_motor.shake(2.6f, 4, 1);
               id(refresh_active_screen).execute();
               return;
             }
@@ -704,6 +763,14 @@ interval:
               lv_obj_set_pos(id(clock_sec_dot), sx, sy);
               lv_obj_remove_flag(id(clock_sec_dot), LV_OBJ_FLAG_HIDDEN);
             }
+            if (k.clock_line1.find('|') != std::string::npos) {
+              static uint32_t last_clock_page = 0xFFFFFFFF;
+              uint32_t cur_page = (millis() / 5000U) & 1U;
+              if (cur_page != last_clock_page) {
+                last_clock_page = cur_page;
+                lv_label_set_text(id(clock_meta_lbl), k.current_clock_line(millis()).c_str());
+              }
+            }
           }
           uint32_t elapsed_s = (millis() - k.last_activity_ms) / 1000;
           if (k.screen != xknob_ui::SCR_CLOCK && elapsed_s >= (uint32_t)k.idle_timeout_s) {
@@ -739,7 +806,7 @@ font:
     id: font_din_20
     size: 20
     bpp: 4
-    glyphs: "0123456789.%°KC: AUTO"
+    glyphs: "0123456789.%°µμ³²/-+: ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
   - file: "assets/msyh.ttf"
     id: font_cn_24
@@ -925,7 +992,7 @@ script:
             lv_label_set_text(id(clock_time_lbl), "--:--");
             lv_obj_add_flag(id(clock_sec_dot), LV_OBJ_FLAG_HIDDEN);
           }
-          lv_label_set_text(id(clock_meta_lbl), k.clock_line1.c_str());
+          lv_label_set_text(id(clock_meta_lbl), k.current_clock_line(millis()).c_str());
 
   # Page 2A (一级分类) & Page 7 (设置页): Pure 72px big icon, zero text!
   - id: refresh_nav_ui

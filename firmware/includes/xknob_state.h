@@ -101,6 +101,7 @@ struct KnobState {
   int room_preview_idx = 0;
   std::vector<std::string> room_names;
   std::string clock_line1 = "等待HA同步...";
+  std::string default_item_id;
 
   int idle_timeout_s = 25;
   int sleep_timeout_s = 60;
@@ -306,6 +307,30 @@ struct KnobState {
       }
     }
     return 0;  // default cool
+  }
+
+  std::string current_clock_line(uint32_t now_ms) const {
+    size_t bar = clock_line1.find('|');
+    if (bar == std::string::npos) return clock_line1;
+    std::string p0 = clock_line1.substr(0, bar);
+    std::string p1 = clock_line1.substr(bar + 1);
+    if (p1.empty()) return p0;
+    return ((now_ms / 5000U) % 2U == 0U) ? p0 : p1;
+  }
+
+  bool enter_default_detail() {
+    if (default_item_id.empty()) return false;
+    for (int cat = 2; cat <= MAX_CATS; cat++) {
+      int cnt = item_counts[cat - 1];
+      for (int i = 0; i < cnt; i++) {
+        if (items[cat - 1][i].item_id == default_item_id) {
+          current_row = cat;
+          enter_detail(cat, i, true);
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   void enter_detail(int cat, int idx, bool from_cat) {

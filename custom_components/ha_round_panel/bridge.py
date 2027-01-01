@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from .const import (
@@ -15,6 +16,7 @@ from .const import (
     CONF_DEVICE_NAME,
     CONF_IDLE_TIMEOUT,
     CONF_NAME_OVERRIDES,
+    CONF_PRESENCE_COOLDOWN,
     CONF_ROOMS,
     CONF_SLEEP_TIMEOUT,
     CTRL_CLIMATE,
@@ -31,15 +33,18 @@ from .const import (
     DEFAULT_BRIGHTNESS,
     DEFAULT_DEVICE_NAME,
     DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_PRESENCE_COOLDOWN,
     DEFAULT_SLEEP_TIMEOUT,
     EVENT_PANEL,
     HVAC_MODE_ZH,
     MAX_ITEMS_PER_CAT,
     ROOM_AIR,
     ROOM_COVERS,
+    ROOM_DEFAULT_ENTITY,
     ROOM_ID,
     ROOM_LIGHTS,
     ROOM_NAME,
+    ROOM_PRESENCE,
     ROOM_SCENES,
 )
 
@@ -270,9 +275,9 @@ def classify_entity_state(
 
 
 def format_clock_sensor_line(hass: Any, sensor_ids: list[str]) -> str:
-    """Format up to 2 sensor states for the standby clock footer."""
+    """Format up to 4 sensor states for standby clock footer (2 per 5s rotation page, '|' separated)."""
     parts: list[str] = []
-    for eid in sensor_ids[:2]:
+    for eid in sensor_ids[:4]:
         st = hass.states.get(eid)
         if st is None or st.state in ("unknown", "unavailable"):
             continue
@@ -284,7 +289,11 @@ def format_clock_sensor_line(hass: Any, sensor_ids: list[str]) -> str:
         except (TypeError, ValueError):
             pass
         parts.append(f"{val}{unit}")
-    return "  ".join(parts) if parts else "已连接 HA"
+    if not parts:
+        return "已连接 HA"
+    if len(parts) <= 2:
+        return "  ".join(parts)
+    return "  ".join(parts[:2]) + "|" + "  ".join(parts[2:4])
 
 
 class RoundPanelBridge:
@@ -300,13 +309,26 @@ class RoundPanelBridge:
         self.clock_sensors: list[str] = list(config.get(CONF_CLOCK_SENSORS, []))
         self.current_room_idx: int = 0
         self._unsubs: list[Any] = []
+        self._manual_lock_until: float = 0.0
+        self._monotonic = time.monotonic
 
     def _all_tracked_entities(self) -> list[str]:
         entities: set[str] = set(self.clock_sensors)
         for room in self.rooms:
-            for key in (ROOM_SCENES, ROOM_LIGHTS, ROOM_COVERS, ROOM_AIR):
+            for key in (ROOM_SCENES, ROOM_LIGHTS, ROOM_COVERS, ROOM_AIR, ROOM_PRESENCE):
                 entities.update(room.get(key, []))
         return sorted(entities)
+
+    def _find_room_idx_by_presence(self, entity_id: str) -> int | None:
+        for idx, room in enumerate(self.rooms):
+            if entity_id in (room.get(ROOM_PRESENCE) or []):
+                return idx
+        return None
+
+    def _touch_manual_lock(self) -> None:
+        cooldown = max(0, int(self.config.get(CONF_PRESENCE_COOLDOWN, DEFAULT_PRESENCE_COOLDOWN)))
+        if cooldown > 0:
+            self._manual_lock_until = self._monotonic() + cooldown
 
     def _current_room(self) -> dict[str, Any] | None:
         if not self.rooms:
@@ -457,6 +479,8 @@ class RoundPanelBridge:
                 )
                 idx += 1
 
+        default_item_id = str(room.get(ROOM_DEFAULT_ENTITY, "") or "").strip()
+        await self._async_call_esphome("set_default_item", {"item_id": default_item_id}, blocking=True)
         await self._async_call_esphome("set_room_commit", {"keep_position": keep_position}, blocking=True)
 
     async def async_sync_all(self, keep_position: bool = True) -> None:
@@ -465,12 +489,32 @@ class RoundPanelBridge:
 
     async def _async_on_state_change(self, event: Any) -> None:
         entity_id = event.data.get("entity_id")
+        old_state = event.data.get("old_state")
         new_state = event.data.get("new_state")
         if not entity_id:
             return
 
         if entity_id in self.clock_sensors:
             await self.async_push_clock_meta()
+
+        # Presence radar auto-switch: trigger only on off -> on edge outside manual cooldown
+        if (
+            old_state is not None
+            and old_state.state == "off"
+            and new_state is not None
+            and new_state.state == "on"
+        ):
+            target_idx = self._find_room_idx_by_presence(entity_id)
+            if target_idx is not None and target_idx != self.current_room_idx:
+                if self._monotonic() >= self._manual_lock_until:
+                    self.current_room_idx = target_idx
+                    await self.async_push_clock_meta()
+                    await self.async_push_current_room(keep_position=False)
+                    return
+                _LOGGER.debug(
+                    "Skipping presence auto-switch to room %s during manual cooldown",
+                    self.rooms[target_idx].get(ROOM_NAME, target_idx),
+                )
 
         room = self._current_room()
         if room and entity_id in self._room_entity_set(room):
@@ -524,6 +568,8 @@ class RoundPanelBridge:
         if action == "sync_request":
             await self.async_sync_all(keep_position=True)
             return
+
+        self._touch_manual_lock()
 
         if action == "room_step":
             if len(self.rooms) > 1:

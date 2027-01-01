@@ -9,7 +9,7 @@ import sys
 import types
 import unittest
 
-COMP_DIR = Path(r"P:\ha-round-panel\custom_components\ha_round_panel")
+COMP_DIR = Path(__file__).resolve().parent.parent / "custom_components" / "ha_round_panel"
 
 # Provide lightweight stub for homeassistant.helpers.event so bridge.py can be imported standalone
 ha_mod = types.ModuleType("homeassistant")
@@ -41,6 +41,7 @@ from ha_round_panel.bridge import (  # noqa: E402
 from ha_round_panel.const import (  # noqa: E402
     CONF_CLOCK_SENSORS,
     CONF_DEVICE_NAME,
+    CONF_PRESENCE_COOLDOWN,
     CONF_ROOMS,
     CTRL_CLIMATE,
     CTRL_COVER,
@@ -52,9 +53,11 @@ from ha_round_panel.const import (  # noqa: E402
     EVENT_PANEL,
     ROOM_AIR,
     ROOM_COVERS,
+    ROOM_DEFAULT_ENTITY,
     ROOM_ID,
     ROOM_LIGHTS,
     ROOM_NAME,
+    ROOM_PRESENCE,
     ROOM_SCENES,
 )
 
@@ -310,6 +313,151 @@ class TestRoundPanelBridge(unittest.TestCase):
                     ("switch", "turn_off", {"entity_id": "switch.study_plug"}),
                 ],
             )
+
+        asyncio.run(_run())
+
+    def test_presence_auto_room_switch_and_cooldown(self) -> None:
+        states = {
+            "binary_sensor.study_radar": FakeState("off"),
+            "binary_sensor.living_radar": FakeState("off"),
+            "light.study_main": FakeState("on", {"friendly_name": "书房主灯", "supported_color_modes": ["onoff"]}),
+            "light.living_main": FakeState("off", {"friendly_name": "客厅主灯", "supported_color_modes": ["onoff"]}),
+        }
+        esphome_svcs = {
+            "round_panel_set_clock_meta",
+            "round_panel_set_room_begin",
+            "round_panel_set_room_item",
+            "round_panel_set_room_commit",
+            "round_panel_update_item_state",
+        }
+        hass = FakeHass(states, esphome_svcs)
+        cfg = {
+            CONF_DEVICE_NAME: "round-panel",
+            CONF_PRESENCE_COOLDOWN: 60,
+            CONF_ROOMS: [
+                {
+                    ROOM_ID: "r1",
+                    ROOM_NAME: "书房",
+                    ROOM_SCENES: [],
+                    ROOM_LIGHTS: ["light.study_main"],
+                    ROOM_COVERS: [],
+                    ROOM_AIR: [],
+                    ROOM_PRESENCE: ["binary_sensor.study_radar"],
+                },
+                {
+                    ROOM_ID: "r2",
+                    ROOM_NAME: "客厅",
+                    ROOM_SCENES: [],
+                    ROOM_LIGHTS: ["light.living_main"],
+                    ROOM_COVERS: [],
+                    ROOM_AIR: [],
+                    ROOM_PRESENCE: ["binary_sensor.living_radar"],
+                },
+            ],
+        }
+        now = [1000.0]
+        bridge = RoundPanelBridge(hass, cfg)
+        bridge._monotonic = lambda: now[0]
+
+        async def _fire_state(eid: str, old_val: str | None, new_val: str) -> None:
+            evt = types.SimpleNamespace(
+                data={
+                    "entity_id": eid,
+                    "old_state": None if old_val is None else FakeState(old_val),
+                    "new_state": FakeState(new_val),
+                }
+            )
+            await bridge._async_on_state_change(evt)
+
+        async def _run():
+            await bridge.async_start()
+            self.assertIn("binary_sensor.living_radar", hass._tracked[0][0])
+            self.assertEqual(bridge.current_room_idx, 0)
+
+            # 1. Presence off -> on in 客厅 switches default room to 客厅
+            hass.services.calls.clear()
+            await _fire_state("binary_sensor.living_radar", "off", "on")
+            self.assertEqual(bridge.current_room_idx, 1)
+            begin_calls = [c for c in hass.services.calls if c[1] == "round_panel_set_room_begin"]
+            self.assertEqual(len(begin_calls), 1)
+            self.assertEqual(begin_calls[0][2]["room_name"], "客厅")
+
+            # 2. Presence on -> off or unavailable -> on does NOT switch room
+            hass.services.calls.clear()
+            await _fire_state("binary_sensor.living_radar", "on", "off")
+            await _fire_state("binary_sensor.study_radar", "unavailable", "on")
+            self.assertEqual(bridge.current_room_idx, 1)
+            self.assertEqual(hass.services.calls, [])
+
+            # 3. Manual room switch activates 60s cooldown -> blocks radar auto-switch
+            await hass.bus.fire(
+                EVENT_PANEL, {"device": "round-panel", "action": "room_select", "item_id": "", "value": "0"}
+            )
+            self.assertEqual(bridge.current_room_idx, 0)
+            hass.services.calls.clear()
+            now[0] += 30.0
+            await _fire_state("binary_sensor.living_radar", "off", "on")
+            self.assertEqual(bridge.current_room_idx, 0)
+            self.assertEqual(hass.services.calls, [])
+
+            # 4. After cooldown expires (t + 61s), presence off -> on switches again
+            now[0] += 31.0
+            await _fire_state("binary_sensor.living_radar", "off", "on")
+            self.assertEqual(bridge.current_room_idx, 1)
+            begin_calls = [c for c in hass.services.calls if c[1] == "round_panel_set_room_begin"]
+            self.assertEqual(begin_calls[0][2]["room_name"], "客厅")
+
+        asyncio.run(_run())
+
+    def test_four_clock_sensors_and_default_entity(self) -> None:
+        states = {
+            "sensor.s1": FakeState("24.6", {"unit_of_measurement": "°C"}),
+            "sensor.s2": FakeState("52", {"unit_of_measurement": "%"}),
+            "sensor.s3": FakeState("612", {"unit_of_measurement": "ppm"}),
+            "sensor.s4": FakeState("18", {"unit_of_measurement": "µg/m³"}),
+            "light.study_main": FakeState("on", {"friendly_name": "书房主灯", "supported_color_modes": ["brightness"], "brightness": 128}),
+        }
+        esphome_svcs = {
+            "round_panel_set_clock_meta",
+            "round_panel_set_room_begin",
+            "round_panel_set_room_item",
+            "round_panel_set_default_item",
+            "round_panel_set_room_commit",
+        }
+        hass = FakeHass(states, esphome_svcs)
+        self.assertEqual(
+            format_clock_sensor_line(hass, ["sensor.s1", "sensor.s2", "sensor.s3", "sensor.s4"]),
+            "24.6°C  52%|612ppm  18µg/m³",
+        )
+        self.assertEqual(
+            format_clock_sensor_line(hass, ["sensor.s1", "sensor.s2", "sensor.s3"]),
+            "24.6°C  52%|612ppm",
+        )
+
+        cfg = {
+            CONF_DEVICE_NAME: "round-panel",
+            CONF_CLOCK_SENSORS: ["sensor.s1", "sensor.s2", "sensor.s3", "sensor.s4"],
+            CONF_ROOMS: [
+                {
+                    ROOM_ID: "r1",
+                    ROOM_NAME: "书房",
+                    ROOM_SCENES: [],
+                    ROOM_LIGHTS: ["light.study_main"],
+                    ROOM_COVERS: [],
+                    ROOM_AIR: [],
+                    ROOM_DEFAULT_ENTITY: "light.study_main",
+                },
+            ],
+        }
+        bridge = RoundPanelBridge(hass, cfg)
+
+        async def _run():
+            await bridge.async_start()
+            clock_calls = [c for c in hass.services.calls if c[1] == "round_panel_set_clock_meta"]
+            self.assertEqual(clock_calls[0][2]["line1"], "24.6°C  52%|612ppm  18µg/m³")
+            def_calls = [c for c in hass.services.calls if c[1] == "round_panel_set_default_item"]
+            self.assertEqual(len(def_calls), 1)
+            self.assertEqual(def_calls[0][2]["item_id"], "light.study_main")
 
         asyncio.run(_run())
 

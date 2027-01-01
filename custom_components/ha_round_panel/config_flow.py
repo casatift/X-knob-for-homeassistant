@@ -11,6 +11,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
 from .const import (
@@ -19,19 +20,23 @@ from .const import (
     CONF_DEVICE_NAME,
     CONF_IDLE_TIMEOUT,
     CONF_NAME_OVERRIDES,
+    CONF_PRESENCE_COOLDOWN,
     CONF_ROOMS,
     CONF_SLEEP_TIMEOUT,
     DEFAULT_BRIGHTNESS,
     DEFAULT_DEVICE_NAME,
     DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_PRESENCE_COOLDOWN,
     DEFAULT_SLEEP_TIMEOUT,
     DOMAIN,
     ROOM_AIR,
     ROOM_AREA_ID,
     ROOM_COVERS,
+    ROOM_DEFAULT_ENTITY,
     ROOM_ID,
     ROOM_LIGHTS,
     ROOM_NAME,
+    ROOM_PRESENCE,
     ROOM_SCENES,
 )
 
@@ -52,6 +57,58 @@ def _discover_esphome_panel_devices(hass: Any) -> list[str]:
     return sorted(found)
 
 
+def _get_saved_wifis(hass: Any, device_name: str) -> list[str]:
+    """Read saved Wi-Fi SSIDs published by the device's diagnostic text_sensor."""
+    dev = (device_name or "").strip().lower()
+    slug = dev.replace("-", "_")
+    if not slug:
+        return []
+    tail = dev.rsplit("-", 1)[-1] if "-" in dev else ""
+    mac_tail = tail if len(tail) == 6 and all(c in "0123456789abcdef" for c in tail) else ""
+
+    candidate_entity_id: str | None = None
+    for direct in (f"sensor.{slug}_saved_wi_fi_list", f"sensor.{slug}_saved_wifi_list"):
+        if hass.states.get(direct) is not None:
+            candidate_entity_id = direct
+            break
+
+    if candidate_entity_id is None:
+        try:
+            ent_reg = er.async_get(hass)
+            for ent in ent_reg.entities.values():
+                if ent.domain != "sensor" or ent.platform != "esphome":
+                    continue
+                uid = (ent.unique_id or "").lower()
+                eid = (ent.entity_id or "").lower()
+                if not ("saved_wi_fi_list" in eid or "saved_wifi" in eid or "saved wi-fi list" in uid or "saved_wifi" in uid):
+                    continue
+                # 1. Exact match via ESPHome config_entry device_name
+                matched = False
+                if ent.config_entry_id:
+                    ce = hass.config_entries.async_get_entry(ent.config_entry_id)
+                    if ce and str(ce.data.get("device_name", "")).strip().lower() == dev:
+                        matched = True
+                # 2. Fallback: match full slug or 6-hex MAC suffix
+                if not matched:
+                    uid_compact = uid.replace(":", "")
+                    if dev in uid or slug in uid or slug in eid:
+                        matched = True
+                    elif mac_tail and (mac_tail in uid_compact or mac_tail in eid):
+                        matched = True
+                if matched:
+                    candidate_entity_id = ent.entity_id
+                    break
+        except Exception:
+            pass
+
+    if not candidate_entity_id:
+        return []
+    st = hass.states.get(candidate_entity_id)
+    if st is None or st.state in ("", "unknown", "unavailable", "none", "None"):
+        return []
+    return [s.strip() for s in str(st.state).split(",") if s.strip()]
+
+
 def _device_name_selector(hass: Any, current_val: str | None = None) -> tuple[str, selector.SelectSelector]:
     """Build a dropdown selector of discovered X-Knobs while allowing manual entry."""
     discovered = _discover_esphome_panel_devices(hass)
@@ -70,6 +127,12 @@ def _device_name_selector(hass: Any, current_val: str | None = None) -> tuple[st
 
 
 def _room_entities_schema(defaults: dict[str, Any]) -> vol.Schema:
+    default_ent = (defaults.get(ROOM_DEFAULT_ENTITY) or "").strip()
+    default_ent_key = (
+        vol.Optional(ROOM_DEFAULT_ENTITY, description={"suggested_value": default_ent})
+        if default_ent
+        else vol.Optional(ROOM_DEFAULT_ENTITY)
+    )
     return vol.Schema(
         {
             vol.Required(ROOM_NAME, default=defaults.get(ROOM_NAME, "")): selector.TextSelector(),
@@ -95,6 +158,19 @@ def _room_entities_schema(defaults: dict[str, Any]) -> vol.Schema:
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(
                     domain=["climate", "fan", "humidifier"], multiple=True
+                )
+            ),
+            vol.Optional(
+                ROOM_PRESENCE, default=defaults.get(ROOM_PRESENCE, [])
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain=["binary_sensor", "input_boolean"], multiple=True
+                )
+            ),
+            default_ent_key: selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain=["light", "switch", "cover", "climate", "fan", "humidifier"],
+                    multiple=False,
                 )
             ),
         }
@@ -172,6 +248,7 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
         if self._rooms():
             menu_options.append("manage_rooms")
             menu_options.append("rename_entities")
+        menu_options.append("manage_wifi")
         menu_options.append("global_settings")
         return self.async_show_menu(step_id="init", menu_options=menu_options)
 
@@ -210,6 +287,8 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
                     ROOM_LIGHTS: list(user_input.get(ROOM_LIGHTS, [])),
                     ROOM_COVERS: list(user_input.get(ROOM_COVERS, [])),
                     ROOM_AIR: list(user_input.get(ROOM_AIR, [])),
+                    ROOM_PRESENCE: list(user_input.get(ROOM_PRESENCE, [])),
+                    ROOM_DEFAULT_ENTITY: (user_input.get(ROOM_DEFAULT_ENTITY) or "").strip(),
                 }
             )
             self._merged[CONF_ROOMS] = rooms
@@ -243,7 +322,13 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
         room_opts = [
             selector.SelectOptionDict(
                 value=str(r[ROOM_ID]),
-                label=f"{i + 1}. {r[ROOM_NAME]} (场景{len(r.get(ROOM_SCENES, []))} / 灯{len(r.get(ROOM_LIGHTS, []))} / 帘{len(r.get(ROOM_COVERS, []))} / 环境{len(r.get(ROOM_AIR, []))})",
+                label=(
+                    f"{i + 1}. {r[ROOM_NAME]} "
+                    f"(场景{len(r.get(ROOM_SCENES, []))} / 灯{len(r.get(ROOM_LIGHTS, []))} / "
+                    f"帘{len(r.get(ROOM_COVERS, []))} / 环境{len(r.get(ROOM_AIR, []))}"
+                    + (f" / 雷达{len(r.get(ROOM_PRESENCE, []))}" if r.get(ROOM_PRESENCE) else "")
+                    + ")"
+                ),
             )
             for i, r in enumerate(rooms)
         ]
@@ -276,6 +361,8 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
             target[ROOM_LIGHTS] = list(user_input.get(ROOM_LIGHTS, []))
             target[ROOM_COVERS] = list(user_input.get(ROOM_COVERS, []))
             target[ROOM_AIR] = list(user_input.get(ROOM_AIR, []))
+            target[ROOM_PRESENCE] = list(user_input.get(ROOM_PRESENCE, []))
+            target[ROOM_DEFAULT_ENTITY] = (user_input.get(ROOM_DEFAULT_ENTITY) or "").strip()
             self._merged[CONF_ROOMS] = rooms
             return self._save_options()
 
@@ -330,6 +417,98 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
         )
         return self.async_show_form(step_id="rename_entities", data_schema=schema)
 
+    # -------- Manage Device Multi-Wi-Fi (NVS) --------
+    async def async_step_manage_wifi(self, user_input: dict[str, Any] | None = None):
+        device_name = str(self._merged.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)).strip()
+        slug = device_name.lower().replace("-", "_")
+        saved_wifis = _get_saved_wifis(self.hass, device_name)
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            action = str(user_input.get("wifi_action", "add")).strip()
+            add_ssid = str(user_input.get("add_ssid", "") or "").strip()
+            add_password = str(user_input.get("add_password", "") or "")
+            remove_ssid = str(user_input.get("remove_ssid", "") or "").strip()
+
+            svc_map = {
+                "add": f"{slug}_add_wifi",
+                "remove": f"{slug}_remove_wifi",
+                "clear": f"{slug}_clear_saved_wifis",
+            }
+            svc_name = svc_map.get(action, "")
+
+            if not svc_name or not self.hass.services.has_service("esphome", svc_name):
+                errors["base"] = "wifi_service_unavailable"
+            elif action == "add":
+                if not add_ssid:
+                    errors["add_ssid"] = "ssid_required"
+                else:
+                    await self.hass.services.async_call(
+                        "esphome",
+                        svc_name,
+                        {"ssid": add_ssid, "password": add_password},
+                        blocking=True,
+                    )
+                    return self._save_options()
+            elif action == "remove":
+                if not remove_ssid:
+                    errors["remove_ssid"] = "ssid_required"
+                else:
+                    await self.hass.services.async_call(
+                        "esphome",
+                        svc_name,
+                        {"ssid": remove_ssid},
+                        blocking=True,
+                    )
+                    return self._save_options()
+            elif action == "clear":
+                await self.hass.services.async_call(
+                    "esphome",
+                    svc_name,
+                    {},
+                    blocking=True,
+                )
+                return self._save_options()
+
+        action_opts = [
+            selector.SelectOptionDict(value="add", label="添加 / 更新 Wi-Fi（最多保留 5 组）"),
+            selector.SelectOptionDict(value="remove", label="删除指定的已保存 Wi-Fi"),
+            selector.SelectOptionDict(value="clear", label="清空全部已保存 Wi-Fi"),
+        ]
+        remove_selector = selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=saved_wifis,
+                mode=selector.SelectSelectorMode.DROPDOWN,
+                custom_value=True,
+            )
+        )
+        schema_dict: dict[Any, Any] = {
+            vol.Required("wifi_action", default="add"): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=action_opts,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional("add_ssid", default=""): selector.TextSelector(),
+            vol.Optional("add_password", default=""): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+            ),
+            vol.Optional(
+                "remove_ssid",
+                default=saved_wifis[0] if saved_wifis else "",
+            ): remove_selector,
+        }
+        saved_text = "、".join(saved_wifis) if saved_wifis else "暂无记录（或设备未在线 / 未升级固件）"
+        return self.async_show_form(
+            step_id="manage_wifi",
+            data_schema=vol.Schema(schema_dict),
+            errors=errors,
+            description_placeholders={
+                "device_name": device_name,
+                "saved_list": saved_text,
+            },
+        )
+
     # -------- Global Panel Settings --------
     async def async_step_global_settings(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
@@ -338,6 +517,9 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
             self._merged[CONF_IDLE_TIMEOUT] = int(user_input[CONF_IDLE_TIMEOUT])
             self._merged[CONF_SLEEP_TIMEOUT] = int(user_input[CONF_SLEEP_TIMEOUT])
             self._merged[CONF_BRIGHTNESS] = int(user_input[CONF_BRIGHTNESS])
+            self._merged[CONF_PRESENCE_COOLDOWN] = int(
+                user_input.get(CONF_PRESENCE_COOLDOWN, DEFAULT_PRESENCE_COOLDOWN)
+            )
             return self._save_options()
 
         cur_dev = self._merged.get(CONF_DEVICE_NAME, DEFAULT_DEVICE_NAME)
@@ -364,6 +546,12 @@ class HARoundPanelOptionsFlow(config_entries.OptionsFlow):
                     CONF_BRIGHTNESS, default=self._merged.get(CONF_BRIGHTNESS, DEFAULT_BRIGHTNESS)
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(min=10, max=100, step=5, unit_of_measurement="%")
+                ),
+                vol.Optional(
+                    CONF_PRESENCE_COOLDOWN,
+                    default=self._merged.get(CONF_PRESENCE_COOLDOWN, DEFAULT_PRESENCE_COOLDOWN),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(min=0, max=600, step=10, unit_of_measurement="s")
                 ),
             }
         )

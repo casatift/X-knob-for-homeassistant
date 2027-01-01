@@ -7,10 +7,11 @@
         "data": {
           "title": "圆屏备注名称",
           "device_name": "ESPHome 设备名（例如 round-panel）",
-          "clock_sensors": "待机时钟附加传感器（最多 2 个，如温湿度）",
+          "clock_sensors": "待机时钟附加传感器（最多 4 个，每 5 秒轮播 2 个）",
           "idle_timeout_s": "无操作返回时钟时间（秒）",
           "sleep_timeout_s": "无操作降低背光时间（秒）",
-          "brightness_pct": "唤醒时屏幕亮度（%）"
+          "brightness_pct": "唤醒时屏幕亮度（%）",
+          "presence_cooldown_s": "手动操作防抢房冷却（秒，0 为不冷却）"
         }
       }
     },
@@ -27,6 +28,7 @@
           "add_room": "添加房间",
           "manage_rooms": "编辑 / 排序 / 删除已有房间",
           "rename_entities": "自定义实体显示名",
+          "manage_wifi": "管理设备 Wi-Fi（多家庭切换）",
           "global_settings": "全局时钟与息屏设置"
         }
       },
@@ -46,7 +48,9 @@
           "scenes": "1. 场景（左右滑动选择，单击直接执行）",
           "lights": "2. 照明（灯具 / 开关）",
           "covers": "3. 窗帘（开合 / 百分比调节）",
-          "air": "4. 环境（空调 / 新风 / 风扇）"
+          "air": "4. 环境（空调 / 新风 / 风扇）",
+          "presence": "5. 人在雷达（可选，感应到人自动切换默认房间）",
+          "default_entity": "6. 默认直达实体（可选，待机单击直接进入控制页）"
         }
       },
       "manage_rooms": {
@@ -63,7 +67,9 @@
           "scenes": "1. 场景",
           "lights": "2. 照明",
           "covers": "3. 窗帘",
-          "air": "4. 环境（空调 / 新风 / 风扇）"
+          "air": "4. 环境（空调 / 新风 / 风扇）",
+          "presence": "5. 人在雷达（可选，感应到人自动切换默认房间）",
+          "default_entity": "6. 默认直达实体（可选，待机单击直接进入控制页）"
         }
       },
       "rename_entities": {
@@ -74,16 +80,31 @@
           "custom_name": "旋钮显示名（最多 10 字，留空恢复默认）"
         }
       },
+      "manage_wifi": {
+        "title": "管理设备 Wi-Fi（多家庭切换）",
+        "description": "当前设备（{device_name}）已记住的 Wi-Fi：{saved_list}\n\n设备最多记忆 5 组 Wi-Fi，带到哪个家开机自动连上并接入当地 HA。密码仅直接写入设备本地 NVS，不会保存在 HA 配置中。",
+        "data": {
+          "wifi_action": "操作类型",
+          "add_ssid": "添加/更新：Wi-Fi 名称（SSID）",
+          "add_password": "添加/更新：Wi-Fi 密码（开放网络留空）",
+          "remove_ssid": "删除：选择或输入要删除的 Wi-Fi 名称"
+        }
+      },
       "global_settings": {
         "title": "全局时钟与息屏设置",
         "data": {
           "device_name": "ESPHome 设备名",
-          "clock_sensors": "待机时钟附加传感器（最多 2 个）",
+          "clock_sensors": "待机时钟附加传感器（最多 4 个，每 5 秒轮播 2 个）",
           "idle_timeout_s": "无操作返回时钟时间（秒）",
           "sleep_timeout_s": "无操作降低背光时间（秒）",
-          "brightness_pct": "唤醒时屏幕亮度（%）"
+          "brightness_pct": "唤醒时屏幕亮度（%）",
+          "presence_cooldown_s": "手动操作防抢房冷却（秒，0 为不冷却）"
         }
       }
+    },
+    "error": {
+      "wifi_service_unavailable": "设备当前离线，或尚未刷入支持多 Wi-Fi 管理的最新固件。",
+      "ssid_required": "请填写 Wi-Fi 名称（SSID）。"
     }
   }
 }

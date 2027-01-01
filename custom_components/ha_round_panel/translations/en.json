@@ -7,10 +7,11 @@
         "data": {
           "title": "Panel Display Name",
           "device_name": "ESPHome Device Name (e.g. round-panel)",
-          "clock_sensors": "Standby Clock Sensors (up to 2, e.g. Temp / Humidity)",
+          "clock_sensors": "Standby Clock Sensors (up to 4, rotates 2 every 5s)",
           "idle_timeout_s": "Return to Clock Timeout (seconds)",
           "sleep_timeout_s": "Dim Backlight Timeout (seconds)",
-          "brightness_pct": "Active Brightness (%)"
+          "brightness_pct": "Active Brightness (%)",
+          "presence_cooldown_s": "Manual Operation Auto-Switch Cooldown (seconds, 0 to disable)"
         }
       }
     },
@@ -27,6 +28,7 @@
           "add_room": "Add Room",
           "manage_rooms": "Edit / Reorder / Delete Rooms",
           "rename_entities": "Custom Entity Display Names",
+          "manage_wifi": "Manage Device Wi-Fi (Multi-Home)",
           "global_settings": "Global Display & Clock Settings"
         }
       },
@@ -46,7 +48,9 @@
           "scenes": "1. Scenes & Scripts (Swipe left/right, tap to execute)",
           "lights": "2. Lighting (Lights & Switches)",
           "covers": "3. Covers & Curtains",
-          "air": "4. Environment (Climate / Fresh Air / Fans)"
+          "air": "4. Environment (Climate / Fresh Air / Fans)",
+          "presence": "5. Presence Radar (optional, auto-switch default room on occupancy)",
+          "default_entity": "6. Default Quick-Control Entity (optional, single tap from standby)"
         }
       },
       "manage_rooms": {
@@ -63,7 +67,9 @@
           "scenes": "1. Scenes & Scripts",
           "lights": "2. Lighting",
           "covers": "3. Covers & Curtains",
-          "air": "4. Environment (Climate / Fresh Air / Fans)"
+          "air": "4. Environment (Climate / Fresh Air / Fans)",
+          "presence": "5. Presence Radar (optional, auto-switch default room on occupancy)",
+          "default_entity": "6. Default Quick-Control Entity (optional, single tap from standby)"
         }
       },
       "rename_entities": {
@@ -74,16 +80,31 @@
           "custom_name": "Knob Display Name (max 10 chars, blank to reset)"
         }
       },
+      "manage_wifi": {
+        "title": "Manage Device Wi-Fi (Multi-Home)",
+        "description": "Saved Wi-Fi on {device_name}: {saved_list}\n\nStores up to 5 Wi-Fi profiles in device NVS for seamless multi-home switching. Passwords are sent directly to the device and never stored in Home Assistant.",
+        "data": {
+          "wifi_action": "Action",
+          "add_ssid": "Add/Update: Wi-Fi SSID",
+          "add_password": "Add/Update: Wi-Fi Password (blank for open network)",
+          "remove_ssid": "Remove: Select or enter Wi-Fi SSID"
+        }
+      },
       "global_settings": {
         "title": "Global Display & Clock Settings",
         "data": {
           "device_name": "ESPHome Device Name",
-          "clock_sensors": "Standby Clock Sensors (up to 2)",
+          "clock_sensors": "Standby Clock Sensors (up to 4, rotates 2 every 5s)",
           "idle_timeout_s": "Return to Clock Timeout (seconds)",
           "sleep_timeout_s": "Dim Backlight Timeout (seconds)",
-          "brightness_pct": "Active Brightness (%)"
+          "brightness_pct": "Active Brightness (%)",
+          "presence_cooldown_s": "Manual Operation Auto-Switch Cooldown (seconds, 0 to disable)"
         }
       }
+    },
+    "error": {
+      "wifi_service_unavailable": "Device is offline or not running firmware with multi-Wi-Fi support.",
+      "ssid_required": "Please enter a Wi-Fi SSID."
     }
   }
 }
